@@ -15,7 +15,7 @@ cd /root/dev/junhee/persist_ego/code
 python eval_depth.py --name $R --step 5 > /dev/null 2>&1; python -c "
 import json; d=json.load(open('$O/$R/da3/eval_depth.json')); print('depth d1.05 %.3f d1.10 %.3f scale %.3f jump_p99 %.3f' % (d['delta_1.05'], d['delta_1.10'], d['scale_median'], d['scale_jump_p99']))"
 SECONDS=0; python export_viewer.py --name $R > /dev/null 2>&1; echo "viewer (once, not per frame) ${SECONDS}s"
-SECONDS=0; CUDA_VISIBLE_DEVICES=$G python sam_points.py --name $R --prompts v3 --tag sam_v3 --dedup 0 --cell 12 --save_emb \
-  --online 0.15 --online_feat --lam 0.25 --cand_voxel 0.025 --carve --carve_rel 0.06 > $O/$R.sam.log 2>&1; echo "sam+prompts $(per $SECONDS) s/frame"
-SECONDS=0; python assoc_rule4d.py --name $R --src sam_v3 --prompts v3 --tag lean4 | tail -n 1; echo "link $(per $SECONDS) s/frame"
-SECONDS=0; N=$R $S/evalq.sh lean4; echo "eval ${SECONDS}s"
+SECONDS=0; CUDA_VISIBLE_DEVICES=$G python sam_points.py --name $R --prompts v3f --tag sam_v3f --dedup 0 --cell 12 --save_emb \
+  --online 0.15 --online_feat --lam 0.25 --cand_voxel 0.025 --carve --carve_rel 0.06 --flow_prompts > $O/$R.sam.log 2>&1; echo "sam+prompts $(per $SECONDS) s/frame"
+SECONDS=0; python assoc_rule4d.py --name $R --src sam_v3f --prompts v3f --tag lean4f | tail -n 1; echo "link $(per $SECONDS) s/frame"
+SECONDS=0; N=$R $S/evalq.sh lean4f; echo "eval ${SECONDS}s"

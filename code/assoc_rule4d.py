@@ -364,9 +364,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", required=True, help="run directory under --output")
     ap.add_argument("--output", default=str(PERSIST_EGO / "output"))
-    ap.add_argument("--src", default="sam_v3", help="sam_points/<src> (sam_points.py --save_emb)")
-    ap.add_argument("--prompts", default="v3")
-    ap.add_argument("--tag", default="lean4")
+    ap.add_argument("--src", default="sam_v3f", help="sam_points/<src> (sam_points.py --save_emb --flow_prompts)")
+    ap.add_argument("--prompts", default="v3f")
+    ap.add_argument("--tag", default="lean4f")
     ap.add_argument("--voxel", type=float, default=0.03)
     ap.add_argument("--frames", type=int, default=0, help="first N frames only (0 = all)")
     # 1 place

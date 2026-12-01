@@ -230,6 +230,23 @@ def greedy_masks(sam, img, uv, dyn, args, ix, scale, cover=None, k=None):
     return np.array(kept, int), masks, n_sam
 
 
+def gray(ctx, t):
+    import cv2
+    return cv2.resize(cv2.imread(str(ctx["run"] / f"frames/{t:06d}.jpg"), cv2.IMREAD_GRAYSCALE), (S, S), interpolation=cv2.INTER_AREA)
+
+
+def flow_carry(ctx, t):
+    """The last frame's label map carried to frame t by optical flow (DIS, backward: where each pixel was)."""
+    import cv2
+    if "dis" not in ctx:
+        ctx["dis"] = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    fl = ctx["dis"].calc(gray(ctx, t), ctx["prev"][0], None)
+    yy, xx = np.mgrid[0:S, 0:S]
+    pu = np.round(xx + fl[..., 0]).astype(int); pq = np.round(yy + fl[..., 1]).astype(int)
+    inside = (pu >= 0) & (pu < S) & (pq >= 0) & (pq < S)
+    return np.where(inside, ctx["prev"][1][pq.clip(0, S - 1), pu.clip(0, S - 1)], 0)
+
+
 def process_frame(sam, ctx, t, args):
     z = np.load(ctx["run"] / f"da3/results_output/frame_{t}.npz")
     encoded = False
@@ -246,6 +263,13 @@ def process_frame(sam, ctx, t, args):
         idx, uv = idx[~on], uv[~on]
         dyn = dynamic_points(app, args)
         idx, uv = np.concatenate([idx, np.full(len(dyn), -1, idx.dtype)]), np.concatenate([uv, dyn]) if len(dyn) else uv
+    if args.flow_prompts and ctx.get("prev") is not None:   # the last frame's masks carried here by optical flow: one
+        W = flow_carry(ctx, t)                           #   with no prompt on it now (a moving object: the 3D prompts
+        hit = np.unique(W[uv[:, 1].astype(int).clip(0, S - 1), uv[:, 0].astype(int).clip(0, S - 1)]) if len(uv) else []
+        bare = (W > 0) & ~np.isin(W, hit)                #   stay where they were) gets 2D prompts (idx -1)
+        dyn = dynamic_points(bare[1::2, 1::2], args)
+        if len(dyn):
+            idx, uv = np.concatenate([idx, np.full(len(dyn), -1, idx.dtype)]), np.concatenate([uv, dyn]) if len(uv) else dyn
     img = Image.open(ctx["run"] / f"frames/{t:06d}.jpg").convert("RGB")
     out = {"label": np.zeros((S, S), np.uint16), "idx": idx, "uv": uv, "kept": np.zeros(len(idx), bool)}
     if not len(idx) and ("op" not in ctx or args.online_feat):
@@ -412,6 +436,8 @@ def main(args):
         sam.compile(args.batch)
     for t in range(args.shard, len(ctx["c2w"]), args.nshards):
         r = process_frame(sam, ctx, t, args)
+        if args.flow_prompts:
+            ctx["prev"] = (gray(ctx, t), r["label"])
         if "maps" in r:
             np.savez(out / f"frame_{t:06d}_maps.npz", **r.pop("maps"))
         if "cands" in r:
@@ -443,6 +469,7 @@ if __name__ == "__main__":
     ap.add_argument("--change", default=None, help="change_detect.py tag: no static prompts on appeared pixels; dynamic prompts there (idx -1)")
     ap.add_argument("--dyn_min", type=int, default=30, help="--change: min appeared component (252 grid px)")
     ap.add_argument("--dyn_max", type=int, default=4, help="--change: max dynamic prompts per component")
+    ap.add_argument("--flow_prompts", action="store_true", help="2D prompts (idx -1, --dyn_min / --dyn_max) on the last frame's masks carried by optical flow that no prompt lands on now (moving objects)")
     ap.add_argument("--greedy", type=int, default=0, help="coverage-greedy SAM rounds of this many prompts (0 = all prompts at once)")
     ap.add_argument("--replace", type=int, default=1, help="--greedy: a duplicate with higher predicted IoU replaces the kept mask")
     ap.add_argument("--patience", type=int, default=1, help="--greedy: stop after this many refining rounds adding no mask")
