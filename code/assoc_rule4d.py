@@ -25,7 +25,8 @@ After the decisions:
   re-id       an object confirmed (seen --reid_obs and 2x --reid_obs times) continues the confirmed object last seen
               before it was born, never seen in a frame with it, whose bank its views match best (>= --reid), ahead by
               --margin of the runner-up among candidates not looking like the best one (>= --same_look: that object's
-              other ids)
+              other ids). When neither was ever seen moving (outside the sphere it filled when first seen), the old
+              one can only be where it was: refused farther than its size + the depth tolerance
 <tag>_final relabels past frames with the ids learnt later (merge, part, re-id). Prompts that died (sam_points.py
 --carve) lose their votes.
 Writes sam31/<tag>/merged like assoc_dyn.py: per-frame id maps, and stages.json (per frame: mask -> [stage, id, conf]).
@@ -67,6 +68,7 @@ def main(args):
     born, last_seen, co = {}, {}, collections.defaultdict(set)   # first / last frame seen, objects seen in a frame with it
     parent, linkc, linkp, lastvx = {}, {}, {}, {}          # part -> whole, part's / whole's centroid when linked, last voxels
     ppos, pneg = collections.Counter(), collections.Counter()   # (part, whole) evidence for / against
+    home, reach, moved = {}, collections.Counter(), set()  # first centroid, largest extent, objects seen away from home
 
     def absorb(a_, b_, assign):
         """Two ids of one object: the later joins the earlier (<tag>_final relabels past frames too)."""
@@ -77,6 +79,8 @@ def main(args):
             bank[keep] = np.concatenate([bank.get(keep, bank[lose][:0]), bank[lose]])[-args.bank:]
         for d_ in (bank, track):
             d_.pop(lose, None)
+        if lose in moved:
+            moved.add(keep)
         rid[lose] = rid[keep]                              # anything still holding it reads as keep
         for ii, oo in assign.items():
             if oo == lose:
@@ -291,6 +295,9 @@ def main(args):
             if seen[o] >= args.min_frames and o not in rid:
                 rid[o] = len(rid) + 1
             track[o] = (track[o] + [(t, m["cen"], m["ext"])])[-3:]
+            home.setdefault(o, m["cen"]); reach[o] = max(reach[o], m["ext"])
+            if np.linalg.norm(m["cen"] - home[o]) > reach[o] + args.tol0 + args.tol_rel * np.linalg.norm(m["cen"] - cam):
+                moved.add(o)                               # seen outside the sphere it filled at first: it moves
             if o not in bank:
                 bank[o] = m["f"][None]
             elif m["c"] >= args.min_conf and (bank[o] @ m["f"]).max() < args.diverse:
@@ -306,13 +313,21 @@ def main(args):
                      and float((bank[cands[b0]] @ bank[cands[j]].T).max(1).mean()) < args.same_look]
             if sc[b0] < args.reid or (other and sc[b0] - max(other) < args.margin):
                 continue
-            c = cands[b0]; log["re-id"] += 1
+            c = cands[b0]
+            if c not in moved and o not in moved and c in track and np.linalg.norm(track[o][-1][1] - track[c][-1][1]) > (
+                    reach[c] + args.tol0 + args.tol_rel * np.linalg.norm(track[o][-1][1] - cam)):
+                log["re-id refused (never moved)"] += 1    # neither ever seen moving: the old one can only be where it was
+                continue
+            log["re-id"] += 1
             alias[rid[o]] = rid[c]
             pv.lab[pv.lab == o] = c; vv.lab[vv.lab == o] = c
             bank[c] = np.concatenate([bank[c], bank.pop(o)])[-args.bank:]
             if o in track:                                 # its current state is the new observation's
                 track[c] = track.pop(o)
             last_seen[c] = t; co[c] |= co[o]
+            if o in moved or c not in home or np.linalg.norm(track[c][-1][1] - home[c]) > reach[c]:
+                moved.add(c)                               # found away from where it was: it moves
+            reach[c] = max(reach[c], reach[o])
             rid[o] = rid[c]; seen[c] += seen[o]
             for ii, oo in assign.items():
                 if oo == o:
@@ -351,7 +366,7 @@ if __name__ == "__main__":
     ap.add_argument("--output", default=str(PERSIST_EGO / "output"))
     ap.add_argument("--src", default="sam_v3", help="sam_points/<src> (sam_points.py --save_emb)")
     ap.add_argument("--prompts", default="v3")
-    ap.add_argument("--tag", default="lean3")
+    ap.add_argument("--tag", default="lean4")
     ap.add_argument("--voxel", type=float, default=0.03)
     ap.add_argument("--frames", type=int, default=0, help="first N frames only (0 = all)")
     # 1 place
