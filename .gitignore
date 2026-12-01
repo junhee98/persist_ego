@@ -1,0 +1,11 @@
+# data and results stay out of git (output 180G, dataset 131G)
+output/
+dataset/
+experiments/*/output/
+__pycache__/
+*.pyc
+*.npz
+*.npy
+*.pkl
+*.pkl.gz
+*.log

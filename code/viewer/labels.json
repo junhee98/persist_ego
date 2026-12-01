@@ -1,0 +1,18 @@
+{
+ "Apartment_release_decoration_skeleton_seq137_crop_gtpose": "기준선: Method A",
+ "Apartment_release_decoration_skeleton_seq137_crop_gtpose_online": "온라인 DA3 depth",
+ "Apartment_release_decoration_skeleton_seq137_crop_gtpose_online_map": "온라인 DA3 + 전역 map, point prompt",
+ "Apartment_release_decoration_skeleton_seq137_crop_gtpose_gtdepth": "GT depth",
+ "Apartment_release_decoration_skeleton_seq137_crop_gtpose_gtdepth_map": "GT depth + 전역 map",
+ "Apartment_release_decoration_skeleton_seq137_crop_gtpose_gtdepth_move": "움직이는 물체: GT depth",
+ "Apartment_release_decoration_skeleton_seq137_crop_gtpose_online_mv": "describer 방식, hold 없음",
+ "Apartment_release_decoration_skeleton_seq137_crop_gtpose_online_hold": "온라인 DA3 depth (hold), 동적 처리 실험",
+ "Apartment_release_decoration_skeleton_seq137_crop_gtpose_perview": "per-view DA3 (GT 자세)",
+ "Apartment_release_decoration_skeleton_seq137_crop_predpose2_online": "window DA3 (추정 자세)",
+ "Apartment_release_decoration_skeleton_seq137_crop_gs_win_gt": "GS: window DA3 + GT 자세",
+ "Apartment_release_decoration_skeleton_seq137_crop_gs_win_pred": "GS: window DA3 + 추정 자세 최적화",
+ "Apartment_release_decoration_skeleton_seq137_crop_gs_pv_gt": "GS: per-view DA3 + GT 자세",
+ "Apartment_release_decoration_skeleton_seq137_crop_gs_pv_pred": "GS: per-view DA3 + 추정 자세 최적화",
+ "Apartment_release_decoration_skeleton_seq137_crop_gtpose_v3": "seq137 최종 (4D id 연결: 외형 상대 비교 + 움직이는 동안의 자리 표 회수)",
+ "Apartment_release_meal_skeleton_seq136_crop_gtpose_v3": "seq136 최종 (4D id 연결: 외형 상대 비교 + 움직이는 동안의 자리 표 회수)"
+}

@@ -1,0 +1,188 @@
+{
+  "137": {
+    "frames": 915,
+    "metrics": {
+      "lean2_np": {
+        "recall": 0.656832298136646,
+        "precision": 0.4194915254237288,
+        "merged": 20,
+        "static": {
+          "n": 194,
+          "distinct_ids": 1.4123711340206186,
+          "switch_rate": 0.1306447352686474,
+          "labelled": 0.8043479903092826
+        },
+        "moving": {
+          "n": 2,
+          "distinct_ids": 3.0,
+          "switch_rate": 0.09129581151832461,
+          "labelled": 0.8407173337654621
+        },
+        "gap": 0.89058235565165
+      },
+      "stable_write": {
+        "recall": 0.6607142857142857,
+        "precision": 0.3490547651529916,
+        "merged": 19,
+        "static": {
+          "n": 194,
+          "distinct_ids": 2.422680412371134,
+          "switch_rate": 0.18451621447835387,
+          "labelled": 0.8475344893333755
+        },
+        "moving": {
+          "n": 2,
+          "distinct_ids": 13.0,
+          "switch_rate": 0.18032286212914486,
+          "labelled": 0.8246313401393615
+        },
+        "gap": 0.3461604906279693
+      },
+      "all_write": {
+        "recall": 0.6758540372670807,
+        "precision": 0.32825931232091693,
+        "merged": 26,
+        "static": {
+          "n": 194,
+          "distinct_ids": 2.2628865979381443,
+          "switch_rate": 0.1711936668922783,
+          "labelled": 0.8697429414826715
+        },
+        "moving": {
+          "n": 2,
+          "distinct_ids": 14.5,
+          "switch_rate": 0.14616055846422338,
+          "labelled": 0.8529033652028304
+        },
+        "gap": 0.34319382116799463
+      }
+    },
+    "writes": 14684,
+    "assigned": 30111,
+    "clears": 94,
+    "reid": 159,
+    "case": {
+      "target": "BlackSquarePictureFrame",
+      "examples": [
+        {
+          "t": 349,
+          "k": 3,
+          "id": 1446,
+          "how": "trajectory",
+          "write": false,
+          "r": 2.31,
+          "iou": 0.89,
+          "baseline": 65,
+          "image": "137_349.jpg"
+        },
+        {
+          "t": 353,
+          "k": 6,
+          "id": 1063,
+          "how": "place",
+          "write": false,
+          "r": 2.31,
+          "iou": 0.91,
+          "baseline": 65,
+          "image": "137_353.jpg"
+        }
+      ],
+      "timeline": "timeline_137.png",
+      "matched_frames": 692,
+      "unique_ids": 18
+    }
+  },
+  "136": {
+    "frames": 914,
+    "metrics": {
+      "lean2_np": {
+        "recall": 0.664013644115975,
+        "precision": 0.5122627737226277,
+        "merged": 11,
+        "static": {
+          "n": 137,
+          "distinct_ids": 1.6131386861313868,
+          "switch_rate": 0.0795635433544389,
+          "labelled": 0.8380225944705656
+        },
+        "moving": {
+          "n": 6,
+          "distinct_ids": 3.0,
+          "switch_rate": 0.10510083523782154,
+          "labelled": 0.7938410519759215
+        },
+        "gap": 0.8729420519021487
+      },
+      "stable_write": {
+        "recall": 0.6770892552586697,
+        "precision": 0.43688133936209217,
+        "merged": 27,
+        "static": {
+          "n": 137,
+          "distinct_ids": 3.2335766423357666,
+          "switch_rate": 0.13236770094544573,
+          "labelled": 0.8478544567087084
+        },
+        "moving": {
+          "n": 6,
+          "distinct_ids": 13.666666666666666,
+          "switch_rate": 0.17764416472036335,
+          "labelled": 0.8432586398962405
+        },
+        "gap": 0.3499726118745386
+      },
+      "all_write": {
+        "recall": 0.686753837407618,
+        "precision": 0.41698264966103643,
+        "merged": 32,
+        "static": {
+          "n": 137,
+          "distinct_ids": 2.897810218978102,
+          "switch_rate": 0.1290704617820162,
+          "labelled": 0.8578228166027362
+        },
+        "moving": {
+          "n": 6,
+          "distinct_ids": 10.333333333333334,
+          "switch_rate": 0.15582968480656836,
+          "labelled": 0.8601992935335837
+        },
+        "gap": 0.4019227247756821
+      }
+    },
+    "writes": 24359,
+    "assigned": 44976,
+    "clears": 172,
+    "reid": 173,
+    "case": {
+      "target": "WoodenBowl",
+      "examples": [
+        {
+          "t": 353,
+          "k": 3,
+          "id": 697,
+          "how": "place",
+          "write": true,
+          "r": 1.26,
+          "iou": 0.96,
+          "baseline": 19,
+          "image": "136_353.jpg"
+        },
+        {
+          "t": 356,
+          "k": 2,
+          "id": 697,
+          "how": "trajectory",
+          "write": false,
+          "r": 5.99,
+          "iou": 0.96,
+          "baseline": 19,
+          "image": "136_356.jpg"
+        }
+      ],
+      "timeline": "timeline_136.png",
+      "matched_frames": 655,
+      "unique_ids": 16
+    }
+  }
+}

@@ -1,0 +1,694 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DA3 Viewer</title>
+<style>
+  :root { --bg:#111317; --panel:#1a1d23; --line:#2a2e36; --fg:#e6e8eb; --dim:#8b919c; --acc:#ffcc33; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:13px/1.4 system-ui, sans-serif; }
+  body { display:flex; flex-direction:column; }
+  header { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:14px; margin:0; font-weight:600; }
+  header label { color:var(--dim); display:flex; gap:6px; align-items:center; }
+  select, button { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:3px 8px; font:inherit; }
+  button { cursor:pointer; min-width:64px; }
+  #slider { flex:1; min-width:200px; }
+  #status { color:var(--dim); font-variant-numeric:tabular-nums; min-width:400px; }
+  main { flex:1; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:6px; padding:6px; min-height:0; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:6px; display:flex; flex-direction:column; min-height:0; min-width:0; }
+  .panel h2 { margin:0; padding:5px 10px; font-size:12px; font-weight:600; color:var(--dim); display:flex; gap:10px; align-items:center; border-bottom:1px solid var(--line); }
+  .panel h2 .sp { flex:1; }
+  .panel h2 button { min-width:0; padding:1px 8px; font-size:11px; }
+  .body { flex:1; position:relative; min-height:0; }
+  .body img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
+  #samLabels { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
+  #promptCanvas { pointer-events:none; }
+  #promptInfo { font-weight:400; color:#ff5cf0; }
+  #samLabels span { position:absolute; transform:translate(-50%,-50%); font-size:11px; line-height:1.3; color:#fff;
+    background:rgba(0,0,0,.65); padding:0 4px; border-radius:3px; border-left:3px solid; white-space:nowrap; }
+  .body canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  #cbar { display:flex; align-items:center; gap:6px; font-weight:400; font-variant-numeric:tabular-nums; }
+  #cbar i { display:inline-block; width:120px; height:8px; border-radius:2px;
+    background:linear-gradient(90deg,#30123b,#4686fb,#1ae4b6,#a2fc3c,#fabb39,#e4460a,#7a0403); }
+  #loading { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(0,0,0,.6); font-size:15px; z-index:10; }
+  .hint { position:absolute; left:8px; bottom:6px; color:var(--dim); font-size:11px; pointer-events:none; }
+  #chunkPick { position:relative; }
+  #chunkPop { position:absolute; top:calc(100% + 4px); left:0; z-index:20; width:340px; max-height:60vh; overflow:auto;
+    background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:8px; box-shadow:0 6px 24px rgba(0,0,0,.5); }
+  #chunkPop .row { display:flex; gap:6px; margin-bottom:6px; align-items:center; }
+  #chunkPop .row button { min-width:0; padding:1px 8px; font-size:11px; }
+  #chunkPop .row span { color:var(--dim); font-size:11px; margin-left:auto; }
+  #chunkList label { display:flex; gap:6px; align-items:center; color:var(--fg); padding:1px 2px; cursor:pointer;
+    font-variant-numeric:tabular-nums; }
+  #chunkList label:hover { background:var(--line); }
+  #chunkList i { width:10px; height:10px; border-radius:2px; display:inline-block; }
+  #instPick { position:relative; }
+  #instPop { position:absolute; top:calc(100% + 4px); left:0; z-index:20; width:380px; max-height:60vh; overflow:auto;
+    background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:8px; box-shadow:0 6px 24px rgba(0,0,0,.5); }
+  #instPop .row { display:flex; gap:6px; margin-bottom:6px; align-items:center; color:var(--dim); font-size:11px; }
+  #instPop .row button { min-width:0; padding:1px 8px; font-size:11px; }
+  #instPop input[type=search] { width:90px; background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:2px 6px; }
+  #instList label { display:flex; gap:6px; align-items:center; color:var(--fg); padding:1px 2px; cursor:pointer; font-variant-numeric:tabular-nums; }
+  #instList label:hover { background:var(--line); }
+  #instList i { width:10px; height:10px; border-radius:2px; display:inline-block; }
+  #instList small { color:var(--dim); margin-left:auto; }
+  #instInfo { font-weight:400; color:var(--fg); font-variant-numeric:tabular-nums; }
+  #instInfo button { margin-left:6px; }
+  #samLabels span.pick { pointer-events:auto; cursor:pointer; }
+  #samLabels span.on { outline:2px solid #fff; z-index:1; }
+  #samLabels span.off { opacity:.3; }
+  @media (max-width: 800px) { main { grid-template-columns:1fr; grid-template-rows:repeat(4, minmax(260px, 1fr)); } }
+</style>
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+</head>
+<body>
+<header>
+  <h1 id="title">DA3 Viewer</h1>
+  <label>Seq <select id="seqSel"></select></label>
+  <div id="chunkPick"><button id="chunkBtn">Chunks ▾</button>
+    <div id="chunkPop" hidden>
+      <div class="row"><button data-sel="all">All</button><button data-sel="none">None</button>
+        <button data-sel="invert">Invert</button><span>shift-click: range</span></div>
+      <div id="chunkList"></div>
+    </div></div>
+  <label>Color <select id="colorSel"><option value="rgb">RGB</option><option value="chunk">by chunk</option></select></label>
+  <label>Masks <select id="samSel"><option value="">off</option></select></label>
+  <label>3D inst <select id="instSel"><option value="">off</option></select></label>
+  <div id="instPick"><button id="instBtn" disabled>Instances ▾</button>
+    <div id="instPop" hidden>
+      <div class="row"><input type="search" id="instFind" placeholder="id"><button id="instClear">Clear</button>
+        <button id="instFocus">Focus</button><label><input type="checkbox" id="instDim" checked> dim others</label>
+        <label title="draw the selected instances on top of everything"><input type="checkbox" id="instXray"> x-ray</label></div>
+      <div class="row">click a point in 3D or a mask label: select · shift-click: add/remove</div>
+      <div id="instList"></div>
+    </div></div>
+  <label title="3D point prompts spread evenly per chunk (prompt_sample.py); RGB panel: prompts visible in the current frame">Prompts
+    <select id="promptSel"><option value="">off</option></select></label>
+  <label title="moved objects (object_move.py): the object's points at each frame (where it rests, the followed region while it moves, where it was put down) and its path">Moved
+    <select id="dynSel"><option value="">off</option></select></label>
+  <label title="dim the static cloud so the moved objects stand out (RGB colour only)"><input type="checkbox" id="dynDim"> dim rest</label>
+  <label title="point cloud shows only points first observed up to the current frame"><input type="checkbox" id="grow"> grow</label>
+  <label><input type="checkbox" id="curPts" checked> current-frame points</label>
+  <label title="point cloud + cameras view looks through the current frame's camera (pose and field of view); orbiting is off while on"><input type="checkbox" id="followCam"> follow camera</label>
+  <label title="point size in cm (prompts: px)">pt size <input type="range" id="ptSize" min="1" max="8" step="0.5" value="2" style="width:70px"></label>
+  <button id="playBtn">▶ Play</button>
+  <label>fps <select id="fpsSel"><option>5</option><option selected>10</option><option>20</option><option>30</option></select></label>
+  <input type="range" id="slider" min="0" max="0" value="0">
+  <span id="status"></span>
+</header>
+<main>
+  <div class="panel"><h2>RGB (DA3 input) <span class="sp"></span><span id="promptInfo"></span><span id="samInfo"></span></h2>
+    <div class="body" id="rgbBody"><img id="rgbImg" alt=""><img id="samImg" alt="" style="display:none"><div id="samLabels"></div><canvas id="promptCanvas"></canvas></div></div>
+  <div class="panel"><h2>Predicted depth <span class="sp"></span><span id="cbar"><span id="dlo"></span><i></i><span id="dhi"></span></span></h2>
+    <div class="body"><img id="depthImg" alt=""></div></div>
+  <div class="panel"><h2>Camera poses <span class="sp"></span><button data-fit="pose">fit</button></h2>
+    <div class="body" id="poseBody"><div class="hint">drag: rotate · right-drag: pan · wheel: zoom</div></div></div>
+  <div class="panel"><h2>Point cloud + cameras <span class="sp"></span><span id="instInfo"></span><button data-fit="pc">fit</button></h2>
+    <div class="body" id="pcBody"><div class="hint">drag: rotate · right-drag: pan · wheel: zoom</div></div></div>
+</main>
+<div id="loading">loading…</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "./vendor/OrbitControls.js";
+
+const $ = (id) => document.getElementById(id);
+const CHUNK_COLORS = [0xe6194b,0x3cb44b,0x4363d8,0xf58231,0x911eb4,0x46f0f0,0xf032e6,0xbcf60c,0xfabebe,0x008080,0xe6beff,0x9a6324,0xfffac8,0x800000,0xaaffc3,0x808000];
+const chunkColor = (k) => new THREE.Color(CHUNK_COLORS[k % CHUNK_COLORS.length]);
+
+let meta, depthDs, seq, frame = 0, playing = false, lastT = 0;
+let selected = new Set();         // chunk ids shown
+let allowed = [];                 // ascending frame indices of the selected chunks (slider / playback / arrows)
+let sam = null;                   // {tag, instances, frames} of the selected SAM 3.1 overlay
+const CM = 0.01;                  // cloud point sizes are in world units (m): the slider gives cm
+let inst = null;                  // {tag, ids, instances, pal, colors}: per-point instance ids of the chunk clouds + their colors
+let prompts = null;               // {tag, meta, objs, xyz}: 3D point prompts per chunk (prompt_sample.py)
+const picked = new Set();         // instance ids highlighted on top of the RGB cloud (empty: color every instance)
+const xray = new THREE.Points(new THREE.BufferGeometry(),   // picked points drawn without depth test (x-ray)
+  new THREE.PointsMaterial({ size: 3 * CM, vertexColors: true, depthTest: false, transparent: true }));
+xray.renderOrder = 1;
+const chunkObjs = [];             // per chunk: { points, rgbColors, chunkColors, frusta, traj }
+
+// ---------- two 3D views ----------
+function makeView(container) {
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(window.devicePixelRatio);
+  container.prepend(renderer.domElement);
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0d0f12);
+  const camera = new THREE.PerspectiveCamera(60, 1, 0.01, 1000);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  // DA3 world = first camera (OpenCV: x right, y down, z forward) -> flip to y-up for viewing
+  const world = new THREE.Group();
+  world.rotation.x = Math.PI;
+  scene.add(world);
+  const view = { renderer, scene, camera, controls, world, container };
+  new ResizeObserver(() => {
+    const w = container.clientWidth, h = container.clientHeight;
+    renderer.setSize(w, h, false); camera.aspect = w / Math.max(h, 1); camera.updateProjectionMatrix();
+  }).observe(container);
+  return view;
+}
+const poseView = makeView($("poseBody"));
+const pcView = makeView($("pcBody"));
+for (const v of [poseView, pcView]) v.world.add(new THREE.AxesHelper(0.3));
+window.viewerDebug = { poseView, pcView };   // for headless checks (camera state)
+
+function fitView(view, pts) {   // pts: array of THREE.Vector3 in world-group coords
+  const box = new THREE.Box3().setFromPoints(pts).applyMatrix4(view.world.matrixWorld);
+  const c = box.getCenter(new THREE.Vector3()), r = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 0.5);
+  view.controls.target.copy(c);
+  view.camera.position.copy(c).add(new THREE.Vector3(0.6, 0.8, 1).normalize().multiplyScalar(r * 1.8));
+  view.camera.near = r / 500; view.camera.far = r * 50; view.camera.updateProjectionMatrix();
+  view.controls.update();
+}
+
+// ---------- camera frustum geometry ----------
+const c2wOf = (i) => new THREE.Matrix4().fromArray(meta.frames[i].c2w).transpose();  // stored row-major
+function frustumLines(i, size) {  // 8 segments in camera coords (OpenCV), transformed to world
+  const [fx, fy, cx, cy] = meta.frames[i].K, [W, H] = meta.image_size;
+  const corners = [[0, 0], [W, 0], [W, H], [0, H]].map(([u, v]) =>
+    new THREE.Vector3((u - cx) / fx * size, (v - cy) / fy * size, size));
+  const o = new THREE.Vector3(), m = c2wOf(i);
+  const P = [o, ...corners].map((p) => p.clone().applyMatrix4(m));
+  const seg = [];
+  for (let k = 1; k <= 4; k++) seg.push(P[0], P[k], P[k], P[k % 4 + 1]);
+  return seg;
+}
+function linesObj(points, color, opacity = 1) {
+  const g = new THREE.BufferGeometry().setFromPoints(points);
+  return new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color, transparent: opacity < 1, opacity }));
+}
+
+let frSize = 0.05;
+const curFrustum = { pose: null, pc: null };
+const curPoints = new THREE.Points(new THREE.BufferGeometry(),
+  new THREE.PointsMaterial({ size: 3 * CM, color: 0xffcc33 }));
+pcView.world.add(curPoints, xray);
+
+// ---------- loading ----------
+async function loadSeq(name) {
+  $("loading").style.display = "flex"; $("loading").textContent = `loading ${name}…`;
+  for (const o of chunkObjs) for (const v of [o.points, o.frusta, o.traj, o.trajPose, o.frustaPose]) v.parent?.remove(v);
+  chunkObjs.length = 0;
+  seq = name;
+  meta = await (await fetch(`data/${seq}/meta.json`)).json();
+  depthDs = new Uint16Array(await (await fetch(`data/${seq}/depth_ds.bin`)).arrayBuffer());
+
+  const centers = meta.frames.map((_, i) => new THREE.Vector3().setFromMatrixPosition(c2wOf(i)));
+  const ext = new THREE.Box3().setFromPoints(centers).getSize(new THREE.Vector3()).length();
+  frSize = Math.max(0.03, ext * 0.015);
+
+  for (const ch of meta.chunks) {
+    $("loading").textContent = `loading chunk ${ch.id + 1}/${meta.chunks.length}…`;
+    const [xyzBuf, rgbBuf] = await Promise.all([`xyz`, `rgb`].map(async (e) =>
+      (await fetch(`data/${seq}/pcd/chunk_${String(ch.id).padStart(2, "0")}.${e}`)).arrayBuffer()));
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(xyzBuf), 3));
+    const rgbColors = new THREE.BufferAttribute(new Uint8Array(rgbBuf), 3, true);
+    const cc = chunkColor(ch.id), n = rgbColors.count, cb = new Uint8Array(n * 3);
+    for (let j = 0; j < n; j++) { cb[3*j] = cc.r*255; cb[3*j+1] = cc.g*255; cb[3*j+2] = cc.b*255; }
+    const chunkColors = new THREE.BufferAttribute(cb, 3, true);
+    g.setAttribute("color", rgbColors);
+    const points = new THREE.Points(g, new THREE.PointsMaterial({ size: +$("ptSize").value * CM, vertexColors: true }));
+    pcView.world.add(points);
+
+    const [s, e] = ch.owned, seg = [], traj = [];
+    for (let i = s; i < e; i++) { if ((i - s) % 3 === 0) seg.push(...frustumLines(i, frSize)); traj.push(centers[i]); }
+    if (e < meta.n_frames) traj.push(centers[e]);  // connect to next chunk
+    const trajSeg = traj.slice(1).flatMap((p, k) => [traj[k], p]);
+    const frusta = linesObj(seg, cc, 0.6), frustaPose = linesObj(seg, cc, 0.6);
+    const trajLine = linesObj(trajSeg, cc), trajPose = linesObj(trajSeg, cc);
+    pcView.world.add(frusta, trajLine); poseView.world.add(frustaPose, trajPose);
+    chunkObjs.push({ points, rgbColors, chunkColors, frusta, traj: trajLine, frustaPose, trajPose, centers: traj });
+  }
+
+  const ss = $("samSel"), prevSam = ss.value; ss.length = 1; sam = null;
+  const tags = await fetch(`data/${seq}/sam31/index.json`).then((r) => r.ok ? r.json() : []).catch(() => []);
+  for (const t of tags) ss.add(new Option(t, t));
+  ss.value = tags.includes(prevSam) ? prevSam : "";
+  if (ss.value) await loadSam(ss.value);
+
+  const is = $("instSel"), prevInst = is.value; is.length = 1; inst = null;
+  const itags = await fetch(`data/${seq}/inst3d/index.json`).then((r) => r.ok ? r.json() : []).catch(() => []);
+  for (const t of itags) is.add(new Option(t, t));
+  is.value = itags.includes(prevInst) ? prevInst : "";
+  if (is.value) await loadInst(is.value);
+
+  const ps = $("promptSel"), prevPr = ps.value; ps.length = 1;
+  const ptags = await fetch(`data/${seq}/prompts/index.json`).then((r) => r.ok ? r.json() : []).catch(() => []);
+  for (const t of ptags) ps.add(new Option(t, t));
+  ps.value = ptags.includes(prevPr) ? prevPr : "";
+  await loadPrompts(ps.value);
+
+  const ds = $("dynSel"), prevDyn = ds.value; ds.length = 1;
+  const dtags = await fetch(`data/${seq}/dynamic/index.json`).then((r) => r.ok ? r.json() : []).catch(() => []);
+  for (const t of dtags) ds.add(new Option(t, t));
+  ds.value = dtags.includes(prevDyn) ? prevDyn : dtags.includes("stitch") ? "stitch" : (dtags[0] || "");
+  await loadDyn(ds.value);
+
+  applyColor();
+
+  const list = $("chunkList"); list.innerHTML = "";
+  for (const ch of meta.chunks) {
+    const lab = document.createElement("label");
+    lab.innerHTML = `<input type="checkbox" data-k="${ch.id}"><i style="background:#${chunkColor(ch.id).getHexString()}"></i>` +
+      `chunk ${ch.id} · frames ${ch.owned[0]}–${ch.owned[1] - 1}`;
+    list.appendChild(lab);
+  }
+  selected = new Set(meta.chunks.map((c) => c.id));
+  applyView();
+  fitViews();   // camera is fitted only on sequence load and via the "fit" buttons, so option changes keep the view
+  $("loading").style.display = "none";
+}
+
+// ---------- view / color / frame ----------
+function applyView() {   // chunk selection changed: visibility and playable frames (camera untouched)
+  chunkObjs.forEach((o, i) => { for (const x of [o.points, o.frusta, o.traj, o.frustaPose, o.trajPose]) x.visible = selected.has(i); });
+  if (inst) updateXray();
+  if (prompts) prompts.objs.forEach((o, k) => o.visible = selected.has(k));
+  document.querySelectorAll("#chunkList input").forEach((cb) => cb.checked = selected.has(+cb.dataset.k));
+  const n = meta.chunks.length;
+  $("chunkBtn").textContent = `Chunks: ${selected.size === n ? "all" : selected.size === 0 ? "none" : selected.size + "/" + n} ▾`;
+  allowed = meta.chunks.filter((c) => selected.has(c.id)).flatMap((c) => Array.from({ length: c.owned[1] - c.owned[0] }, (_, j) => c.owned[0] + j));
+  $("slider").disabled = !allowed.length;
+  if (!allowed.length) return;
+  $("slider").min = allowed[0]; $("slider").max = allowed[allowed.length - 1];
+  setFrame(nearestAllowed(frame));
+}
+function fitViews() {
+  if (!selected.size) return;
+  fitView(poseView, chunkObjs.filter((_, i) => selected.has(i)).flatMap((o) => o.centers));
+  const box = new THREE.Box3();   // point-cloud view: bounding box of the visible clouds
+  chunkObjs.forEach((o, i) => { if (selected.has(i)) { o.points.geometry.computeBoundingBox(); box.union(o.points.geometry.boundingBox); } });
+  fitView(pcView, [box.min, box.max]);
+}
+function nearestAllowed(i) {
+  let lo = 0, hi = allowed.length - 1;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (allowed[mid] < i) lo = mid + 1; else hi = mid; }
+  return lo > 0 && i - allowed[lo - 1] < allowed[lo] - i ? allowed[lo - 1] : allowed[lo];
+}
+function stepFrame(d, wrap) {
+  if (!allowed.length) return;
+  const k = allowed.indexOf(frame) + d;
+  setFrame(wrap ? allowed[(k + allowed.length) % allowed.length] : allowed[Math.min(Math.max(k, 0), allowed.length - 1)]);
+}
+function applyColor() {   // 3D inst (when selected) overrides the Color menu
+  const byChunk = $("colorSel").value === "chunk";
+  $("colorSel").disabled = !!inst;
+  if (inst) instColors();
+  const dim = dyn && $("dynDim").checked;
+  chunkObjs.forEach((o, k) => o.points.geometry.setAttribute("color",
+    inst ? inst.colors[k] : byChunk ? o.chunkColors : dim ? (o.rgbDim ??= new THREE.BufferAttribute(o.rgbColors.array.map((v) => v * 0.3), 3, true)) : o.rgbColors));
+  dynColors();
+  drawInstInfo();
+}
+function instColors() {   // no pick: every instance in its color; with picks: picked instances over the (dimmed) RGB cloud
+  const dim = $("instDim").checked ? 0.4 : 1, any = picked.size > 0, pal = inst.pal;
+  inst.colors.forEach((attr, k) => {
+    const ids = inst.ids[k], rgb = chunkObjs[k].rgbColors.array, c = attr.array;
+    for (let j = 0; j < ids.length; j++) {
+      const id = ids[j], j3 = 3 * j;
+      if (any ? picked.has(id) : true) { c[j3] = pal[3*id]; c[j3+1] = pal[3*id+1]; c[j3+2] = pal[3*id+2]; }
+      else { c[j3] = rgb[j3] * dim; c[j3+1] = rgb[j3+1] * dim; c[j3+2] = rgb[j3+2] * dim; }
+    }
+    attr.needsUpdate = true;
+  });
+  updateXray();
+}
+function updateXray() {   // copy of the picked points that are currently drawn (chunk selection and grow respected)
+  const pos = [], col = [];
+  if (inst && picked.size && $("instXray").checked) chunkObjs.forEach((o, k) => {
+    if (!o.points.visible) return;
+    const ids = inst.ids[k], p = o.points.geometry.attributes.position.array, n = Math.min(ids.length, o.points.geometry.drawRange.count);
+    for (let j = 0; j < n; j++) if (picked.has(ids[j])) {
+      pos.push(p[3*j], p[3*j+1], p[3*j+2]); col.push(inst.pal[3*ids[j]], inst.pal[3*ids[j]+1], inst.pal[3*ids[j]+2]);
+    }
+  });
+  xray.geometry.dispose(); xray.geometry = new THREE.BufferGeometry();
+  xray.geometry.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  xray.geometry.setAttribute("color", new THREE.BufferAttribute(new Uint8Array(col), 3, true));
+}
+function applyGrow(i) {   // grow: each chunk cloud shows only points first observed at frames <= i
+  meta.chunks.forEach((ch, k) => {
+    const [s, e] = ch.owned, g = chunkObjs[k].points.geometry;
+    const n = !$("grow").checked || !ch.counts || i >= e ? Infinity : i < s ? 0 : ch.counts[i - s];
+    g.setDrawRange(0, n);
+    if (prompts) {   // prompts are sorted by first-observed frame too
+      const pc = prompts.meta.chunks[k].counts;
+      prompts.objs[k].geometry.setDrawRange(0, !$("grow").checked || i >= e ? Infinity : i < s ? 0 : pc[i - s]);
+    }
+  });
+  if (inst && picked.size && $("instXray").checked) updateXray();
+}
+async function loadPrompts(tag) {
+  if (prompts) for (const o of prompts.objs) { o.parent?.remove(o); o.geometry.dispose(); }
+  prompts = null;
+  if (tag) {
+    const base = `data/${seq}/prompts/${tag}`, pm = await fetch(`${base}/meta.json`).then((r) => r.json());
+    const xyz = await Promise.all(pm.chunks.map((c) =>
+      fetch(`${base}/chunk_${String(c.id).padStart(2, "0")}.xyz`).then((r) => r.arrayBuffer()).then((b) => new Float32Array(b))));
+    const objs = xyz.map((a) => {
+      const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(a, 3));
+      const o = new THREE.Points(g, new THREE.PointsMaterial({ size: +$("ptSize").value + 4, sizeAttenuation: false, color: 0xff3df0 }));
+      o.renderOrder = 2; pcView.world.add(o); return o;
+    });
+    prompts = { tag, meta: pm, objs, xyz };
+    objs.forEach((o, k) => o.visible = selected.has(k));
+  }
+  if (meta) { applyGrow(frame); drawPrompts2D(frame); }
+}
+function drawPrompts2D(i) {   // prompts of the shown chunks that frame i actually sees (depth test), on the RGB panel
+  const cv = $("promptCanvas"), box = $("rgbBody"), dpr = window.devicePixelRatio || 1;
+  cv.width = box.clientWidth * dpr; cv.height = box.clientHeight * dpr;
+  const ctx = cv.getContext("2d"); ctx.clearRect(0, 0, cv.width, cv.height);
+  if (!prompts || !meta) { $("promptInfo").textContent = ""; return; }
+  const [fx, fy, cx, cy] = meta.frames[i].K, [iw0, ih0] = meta.image_size, { stride, size: [w, h], scale } = meta.depth_ds;
+  const W = box.clientWidth, H = box.clientHeight, sc = Math.min(W / iw0, H / ih0), ox = (W - iw0 * sc) / 2, oy = (H - ih0 * sc) / 2;
+  const m = c2wOf(i).invert().elements, off = i * w * h;
+  let nvis = 0;
+  ctx.lineWidth = 1.2 * dpr; ctx.strokeStyle = "rgba(0,0,0,0.8)"; ctx.fillStyle = "#ff3df0";
+  prompts.objs.forEach((o, k) => {
+    if (!o.visible) return;
+    const a = prompts.xyz[k], n = Math.min(a.length / 3, o.geometry.drawRange.count);
+    for (let j = 0; j < n; j++) {
+      const x = a[3*j], y = a[3*j+1], z = a[3*j+2];
+      const X = m[0]*x + m[4]*y + m[8]*z + m[12], Y = m[1]*x + m[5]*y + m[9]*z + m[13], Z = m[2]*x + m[6]*y + m[10]*z + m[14];
+      if (Z < 0.05) continue;
+      const u = fx * X / Z + cx, v = fy * Y / Z + cy;
+      if (u < 0 || v < 0 || u >= iw0 || v >= ih0) continue;
+      const d = depthDs[off + Math.min(h - 1, Math.floor(v / stride)) * w + Math.min(w - 1, Math.floor(u / stride))] * scale;
+      if (!d || Math.abs(Z - d) > 0.05 * d + 0.05) continue;     // occluded (or no depth there)
+      nvis++;
+      ctx.beginPath(); ctx.arc((ox + u * sc) * dpr, (oy + v * sc) * dpr, 2.6 * dpr, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+    }
+  });
+  $("promptInfo").textContent = `prompts [${prompts.tag}] ${nvis} visible · `;
+}
+function setPtSize() {
+  const s = +$("ptSize").value;
+  for (const o of chunkObjs) o.points.material.size = s * CM;   // cloud points: world size (cm), fill near surfaces
+  xray.material.size = (s + 1) * CM;
+  if (prompts) for (const o of prompts.objs) o.material.size = s + 4;
+  if (dyn) for (const o of dyn) o.pts.material.size = (s + 1) * CM;
+  curPoints.material.size = (s + 1) * CM;
+}
+
+let dyn = null;   // moved objects (object_move.py): per object one buffer of point blocks (+ colours) + the path of block centres
+async function loadDyn(tag) {
+  if (dyn) for (const o of dyn) for (const x of [o.pts, o.line]) { x.parent?.remove(x); x.geometry.dispose(); }
+  dyn = null;
+  if (!tag) return;
+  const { objects } = await fetch(`data/${seq}/dynamic/${tag}.json`).then((r) => r.json());
+  dyn = await Promise.all(objects.map(async (o) => {
+    const base = `data/${seq}/dynamic/${tag}/obj_${o.id}` + (o.part !== undefined ? `_${o.part}` : "");
+    const [xyz, rgb] = await Promise.all([fetch(`${base}.xyz`).then((r) => r.arrayBuffer()).then((b) => new Float32Array(b)),
+      fetch(`${base}.rgb`).then((r) => r.arrayBuffer()).then((b) => new Uint8Array(b))]);
+    const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(xyz, 3));
+    g.setAttribute("color", new THREE.BufferAttribute(Float32Array.from(rgb, (v) => v / 255), 3));   // its real colours
+    const col = new THREE.Color(o.color);
+    const pts = new THREE.Points(g, new THREE.PointsMaterial({ size: (+$("ptSize").value + 1) * CM }));
+    const line = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: col, depthTest: false }));
+    pts.renderOrder = line.renderOrder = 3;
+    if (o.poses) pts.matrixAutoUpdate = false;   // one stitched model placed by its pose per frame
+    pcView.world.add(pts, line);
+    return { ...o, pts, line };
+  }));
+  dynColors();
+  if (meta) updateDyn(frame);
+}
+function dynColors() {   // moved objects follow the cloud: real colours, or their id colour while a 3D inst is shown
+  if (dyn) for (const o of dyn) {
+    o.pts.material.vertexColors = !inst;
+    o.pts.material.color.set(inst ? o.color : 0xffffff);
+    o.pts.material.needsUpdate = true;
+  }
+}
+function updateDyn(i) {   // the block shown at frame i; path: centres of the blocks shown up to i
+  if (!dyn) return;
+  const on = [];
+  for (const o of dyn) {
+    const path = [];
+    if (o.poses) {   // stitched (object_stitch.py): the model grown up to i at the frame's pose (row-major 4x4), none when unposed
+      const P = i >= o.first ? o.poses[i - o.first] : null;
+      o.pts.visible = !!P;
+      if (P) { o.pts.matrix.fromArray(P).transpose(); o.pts.matrixWorldNeedsUpdate = true; }
+      if (o.grow) o.pts.geometry.setDrawRange(0, i >= o.first ? o.grow[i - o.first] : 0);   // what was seen up to i
+      for (let f = o.first; f <= i; f++) {
+        const c = o.centres[f - o.first];
+        if (c && (!path.length || path[path.length - 1].v.distanceTo(new THREE.Vector3(...c)) > 1e-4)) path.push({ v: new THREE.Vector3(...c) });
+      }
+    } else {         // per frame blocks (object_move.py)
+      const k = i >= o.first ? o.show[i - o.first] : -1;
+      o.pts.visible = k >= 0;
+      if (k >= 0) { o.pts.geometry.setDrawRange(o.blocks[k][0], o.blocks[k][1]); }
+      for (let f = o.first; f <= i; f++) {
+        const b = o.show[f - o.first];
+        if (b >= 0 && (!path.length || path[path.length - 1].b !== b)) path.push({ b, v: new THREE.Vector3(...o.centres[b]) });
+      }
+    }
+    o.line.geometry.dispose();
+    o.line.geometry = new THREE.BufferGeometry().setFromPoints(path.map((p) => p.v));
+    const ep = o.episodes.find((e) => e.start <= i && (e.end < 0 || i <= e.end));
+    if (ep && !on.some((s) => s.startsWith(`${o.id} `))) on.push(`${o.id} ${i <= ep.confirmed || ep.confirmed < 0 ? "picked?" : "moving"}`);
+  }
+  if (on.length) $("status").textContent += ` · moved: ${on.join(", ")}`;
+}
+
+async function loadInst(tag) {   // per-chunk instance ids aligned with the chunk clouds (export_inst3d.py)
+  inst = null; picked.clear();
+  $("instBtn").disabled = !tag; $("instPop").hidden = true;
+  if (!tag) return;
+  const [instances, ...bufs] = await Promise.all([fetch(`data/${seq}/inst3d/${tag}/instances.json`).then((r) => r.json()),
+    ...meta.chunks.map((ch) => fetch(`data/${seq}/inst3d/${tag}/chunk_${String(ch.id).padStart(2, "0")}.ids`).then((r) => r.arrayBuffer()))]);
+  const ids = bufs.map((b) => new Uint16Array(b));
+  const pal = new Uint8Array(3 * (Math.max(0, ...Object.keys(instances).map(Number)) + 1)).fill(90);   // id 0 / unknown: gray
+  for (const [id, x] of Object.entries(instances)) pal.set([1, 3, 5].map((o) => parseInt(x.color.slice(o, o + 2), 16)), 3 * id);
+  inst = { tag, ids, instances, pal, colors: ids.map((a) => new THREE.BufferAttribute(new Uint8Array(a.length * 3), 3, true)) };
+  buildInstList();
+}
+function buildInstList() {   // largest instances first; the search box filters by id
+  const q = $("instFind").value.trim(), list = $("instList");
+  const rows = Object.entries(inst.instances).filter(([id]) => !q || id.includes(q)).sort((a, b) => b[1].n_points - a[1].n_points);
+  list.innerHTML = rows.slice(0, 400).map(([id, x]) => `<label><input type="checkbox" data-id="${id}"${picked.has(+id) ? " checked" : ""}>` +
+    `<i style="background:${x.color}"></i>${id}<small>${x.n_points.toLocaleString()} pts · ${x.n_frames} fr · ${x.first}–${x.last}</small></label>`).join("") +
+    (rows.length > 400 ? `<div class="row">${rows.length - 400} more, search by id</div>` : "");
+}
+function pickInst(id, add) {   // click: select only this instance (again: clear) · shift: toggle it in the selection
+  if (add) picked.has(id) ? picked.delete(id) : picked.add(id);
+  else if (picked.size === 1 && picked.has(id)) picked.clear();
+  else { picked.clear(); picked.add(id); }
+  document.querySelectorAll("#instList input").forEach((cb) => cb.checked = picked.has(+cb.dataset.id));
+  applyColor(); drawSam(frame);
+}
+function drawInstInfo() {
+  const el = $("instInfo");
+  if (!inst || !picked.size) { el.textContent = inst ? `${Object.keys(inst.instances).length} instances · click a point to select` : ""; return; }
+  if (picked.size > 1) { el.textContent = `${picked.size} instances selected`; return; }
+  const id = [...picked][0], x = inst.instances[id];
+  if (!x) { el.textContent = `inst ${id} · no 3D points (all its pixels fail the cloud filter)`; return; }
+  el.innerHTML = `<b style="color:${x.color}">inst ${id}</b> · ${x.n_points.toLocaleString()} pts · seen in ${x.n_frames} frames (${x.first}–${x.last})` +
+    `<button id="instGo">go to first frame</button>`;
+  $("instGo").onclick = () => setFrame(nearestAllowed(x.first));
+}
+function focusInst() {   // fit the point-cloud view to the picked instances
+  const box = new THREE.Box3(), v = new THREE.Vector3();
+  chunkObjs.forEach((o, k) => {
+    if (!o.points.visible) return;
+    const ids = inst.ids[k], pos = o.points.geometry.attributes.position.array;
+    for (let j = 0; j < ids.length; j++) if (picked.has(ids[j])) box.expandByPoint(v.fromArray(pos, 3 * j));
+  });
+  if (!box.isEmpty()) fitView(pcView, [box.min, box.max]);
+}
+// click (not drag) in the point-cloud view picks the nearest visible point's instance
+const raycaster = new THREE.Raycaster(), downAt = new THREE.Vector2();
+pcView.renderer.domElement.addEventListener("pointerdown", (e) => downAt.set(e.clientX, e.clientY));
+pcView.renderer.domElement.addEventListener("pointerup", (e) => {
+  if (!inst || e.button !== 0 || downAt.distanceTo(new THREE.Vector2(e.clientX, e.clientY)) > 4) return;
+  const r = e.target.getBoundingClientRect();
+  raycaster.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1), pcView.camera);
+  const cam = pcView.camera, px = 2 * cam.position.distanceTo(pcView.controls.target) * Math.tan(cam.fov * Math.PI / 360) / r.height;
+  raycaster.params.Points.threshold = Math.max(0.6 * (meta.voxel || 0.02), 3 * px);   // ~3 px around the cursor
+  const objs = chunkObjs.map((o) => o.points).filter((p) => p.visible);
+  const hit = raycaster.intersectObjects(objs, false)[0];
+  if (!hit) return;
+  const k = chunkObjs.findIndex((o) => o.points === hit.object);
+  const id = inst.ids[k][hit.index];
+  if (id) pickInst(id, e.shiftKey);
+});
+
+async function loadSam(tag) {
+  sam = tag ? { tag, ...(await (await fetch(`data/${seq}/sam31/${tag}/labels.json`)).json()) } : null;
+}
+function drawSam(i) {
+  const img = $("samImg"), box = $("samLabels");
+  box.innerHTML = "";
+  if (!sam) { img.style.display = "none"; $("samInfo").textContent = ""; return; }
+  img.style.display = ""; img.src = `data/${seq}/sam31/${sam.tag}/${pad(i)}.png`;
+  const labs = sam.frames[i] || [];
+  $("samInfo").textContent = `masks [${sam.tag}] ${labs.length} instances`;
+  const W = box.clientWidth, H = box.clientHeight, [iw0, ih0] = meta.image_size;
+  const sc = Math.min(W / iw0, H / ih0), iw = iw0 * sc, ih = ih0 * sc, ox = (W - iw) / 2, oy = (H - ih) / 2;
+  const linked = inst && inst.tag === sam.tag;   // same ids in 2D and 3D: labels select / show the 3D pick
+  for (const [id, cx, cy] of labs) {
+    const ins = sam.instances[id], el = document.createElement("span");
+    el.textContent = ins.label ? `${id}:${ins.label}` : `${id}`; el.style.borderColor = ins.color;
+    if (linked) {
+      el.classList.add("pick"); el.onclick = (e) => pickInst(id, e.shiftKey);
+      if (picked.size) el.classList.add(picked.has(id) ? "on" : "off");
+    }
+    el.style.left = `${ox + cx * iw}px`; el.style.top = `${oy + cy * ih}px`;
+    box.appendChild(el);
+  }
+}
+
+const pad = (i) => String(i).padStart(6, "0");
+function setFrame(i) {
+  frame = i;
+  const f = meta.frames[i];
+  $("slider").value = i;
+  $("rgbImg").src = `data/${seq}/images/${pad(i)}.jpg`;
+  $("depthImg").src = `data/${seq}/depth/${pad(i)}.png`;
+  $("dlo").textContent = `${f.depth_range[0].toFixed(2)} m`; $("dhi").textContent = `${f.depth_range[1].toFixed(2)} m`;
+  const t = (f.timestamp - meta.frames[0].timestamp) / 1e9;
+  const fxGt = meta.gt_K ? ` / GT ${meta.gt_K[0].toFixed(0)}` : "";
+  $("status").textContent = `frame ${i} / ${meta.n_frames - 1} · chunk ${f.chunk} · t=${t.toFixed(2)}s · fx DA3 ${f.K[0].toFixed(0)}${fxGt}`;
+  const k0 = allowed.indexOf(i);
+  for (const i2 of allowed.slice(k0 + 1, k0 + 4)) {   // prefetch for smooth playback
+    new Image().src = `data/${seq}/images/${pad(i2)}.jpg`; new Image().src = `data/${seq}/depth/${pad(i2)}.png`;
+    if (sam) new Image().src = `data/${seq}/sam31/${sam.tag}/${pad(i2)}.png`;
+  }
+  drawSam(i);
+  applyGrow(i);
+  drawPrompts2D(i);   // after applyGrow: uses the prompts' grow draw range
+
+  // highlighted current camera in both 3D views
+  for (const [key, view] of [["pose", poseView], ["pc", pcView]]) {
+    if (curFrustum[key]) { view.world.remove(curFrustum[key]); curFrustum[key].geometry.dispose(); }
+    curFrustum[key] = linesObj(frustumLines(i, frSize * 2.5), 0xffffff);
+    view.world.add(curFrustum[key]);
+  }
+  updateCurPoints(i);
+  updateDyn(i);
+  followCamera(i);
+}
+
+// ---------- follow camera: the point cloud view looks through frame i's camera ----------
+const CV2GL = new THREE.Matrix4().makeScale(1, -1, -1);   // OpenCV camera (y down, z forward) -> three.js (y up, -z forward)
+function followCamera(i) {
+  const on = $("followCam").checked, cam = pcView.camera;
+  pcView.controls.enabled = !on;
+  if (curFrustum.pc) curFrustum.pc.visible = !on;
+  chunkObjs.forEach((o, k) => { o.frusta.visible = o.traj.visible = selected.has(k) && !on; });   // they would cross the view
+  if (!on) return;
+  pcView.world.updateMatrixWorld();
+  const m = pcView.world.matrixWorld.clone().multiply(c2wOf(i)).multiply(CV2GL);
+  m.decompose(cam.position, cam.quaternion, new THREE.Vector3());
+  const fy = meta.frames[i].K[1], H = meta.image_size[1];
+  cam.fov = 2 * Math.atan(H / 2 / fy) * 180 / Math.PI;
+  cam.near = 0.02; cam.updateProjectionMatrix();
+  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+  pcView.controls.target.copy(cam.position).add(fwd);   // orbiting resumes from here when switched off
+}
+
+function updateCurPoints(i) {
+  curPoints.visible = $("curPts").checked;
+  if (!curPoints.visible) return;
+  const { stride, size: [w, h], scale } = meta.depth_ds, [fx, fy, cx, cy] = meta.frames[i].K;
+  const m = c2wOf(i).elements, off = i * w * h, pos = [];
+  for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) {
+    const d = depthDs[off + r * w + c] * scale;
+    if (!d) continue;
+    const x = (c * stride - cx) / fx * d, y = (r * stride - cy) / fy * d;
+    pos.push(m[0]*x + m[4]*y + m[8]*d + m[12], m[1]*x + m[5]*y + m[9]*d + m[13], m[2]*x + m[6]*y + m[10]*d + m[14]);
+  }
+  curPoints.geometry.dispose();
+  curPoints.geometry = new THREE.BufferGeometry();
+  curPoints.geometry.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+}
+
+// ---------- UI ----------
+$("slider").oninput = (e) => setFrame(nearestAllowed(+e.target.value));
+$("chunkBtn").onclick = (e) => { e.stopPropagation(); $("chunkPop").hidden = !$("chunkPop").hidden; };
+$("chunkPop").onclick = (e) => e.stopPropagation();
+document.addEventListener("click", () => $("chunkPop").hidden = true);
+document.querySelectorAll("[data-sel]").forEach((b) => b.onclick = () => {
+  const ids = meta.chunks.map((c) => c.id);
+  selected = new Set(b.dataset.sel === "all" ? ids : b.dataset.sel === "none" ? [] : ids.filter((k) => !selected.has(k)));
+  applyView();
+});
+let lastClicked = null;
+$("chunkList").onclick = (e) => {
+  if (e.target.tagName !== "INPUT") return;
+  const cb = e.target, k = +cb.dataset.k;
+  if (e.shiftKey && lastClicked !== null) {   // shift-click: set the whole range to this box's state
+    for (let j = Math.min(k, lastClicked); j <= Math.max(k, lastClicked); j++) cb.checked ? selected.add(j) : selected.delete(j);
+  } else cb.checked ? selected.add(k) : selected.delete(k);
+  lastClicked = k;
+  applyView();
+};
+$("samSel").onchange = (e) => loadSam(e.target.value).then(() => drawSam(frame));
+$("instSel").onchange = (e) => loadInst(e.target.value).then(() => { applyColor(); drawSam(frame); });
+$("instBtn").onclick = (e) => { e.stopPropagation(); $("instPop").hidden = !$("instPop").hidden; };
+$("instPop").onclick = (e) => e.stopPropagation();
+document.addEventListener("click", () => $("instPop").hidden = true);
+$("instFind").oninput = buildInstList;
+$("instList").onclick = (e) => { if (e.target.tagName === "INPUT") pickInst(+e.target.dataset.id, true); };
+$("instClear").onclick = () => { picked.clear(); buildInstList(); applyColor(); drawSam(frame); };
+$("instFocus").onclick = focusInst;
+$("instDim").onchange = applyColor;
+$("instXray").onchange = updateXray;
+$("grow").onchange = () => { applyGrow(frame); drawPrompts2D(frame); };
+$("promptSel").onchange = (e) => loadPrompts(e.target.value);
+$("dynSel").onchange = (e) => loadDyn(e.target.value).then(applyColor);
+$("dynDim").onchange = applyColor;
+new ResizeObserver(() => { if (meta) { drawSam(frame); drawPrompts2D(frame); } }).observe($("rgbBody"));
+$("colorSel").onchange = applyColor;
+$("ptSize").oninput = setPtSize;
+$("curPts").onchange = () => updateCurPoints(frame);
+$("followCam").onchange = () => {
+  followCamera(frame);
+  if (!$("followCam").checked) { pcView.camera.fov = 60; pcView.camera.updateProjectionMatrix(); pcView.controls.update(); }
+};
+$("seqSel").onchange = (e) => {   // keep the sequence in the URL so a reload reopens it
+  history.replaceState(null, "", `?seq=${encodeURIComponent(e.target.value)}`);
+  loadSeq(e.target.value).then(() => { applyColor(); setPtSize(); });
+};
+const togglePlay = () => { playing = !playing; $("playBtn").textContent = playing ? "❚❚ Pause" : "▶ Play"; };
+$("playBtn").onclick = togglePlay;
+document.querySelectorAll("[data-fit]").forEach((b) => b.onclick = fitViews);
+window.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "SELECT" || e.target.type === "checkbox" || e.target.type === "search") return;
+  if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+  if (e.code === "ArrowRight") { e.preventDefault(); stepFrame(1, false); }
+  if (e.code === "ArrowLeft") { e.preventDefault(); stepFrame(-1, false); }
+});
+
+function loop(t) {
+  requestAnimationFrame(loop);
+  if (playing && meta && t - lastT > 1000 / +$("fpsSel").value) {
+    lastT = t;
+    stepFrame(1, true);
+  }
+  for (const v of [poseView, pcView]) {
+    if (v.controls.enabled) v.controls.update();     // off while following a camera (it would re-aim the view)
+    v.renderer.render(v.scene, v.camera);
+  }
+}
+
+const seqs = await (await fetch("seqs.json")).json();
+const labels = await fetch("labels.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+if (!seqs.length) { $("loading").textContent = "no exported sequences in output/*/viewer"; }
+else {
+  for (const s of seqs) $("seqSel").add(new Option(labels[s] ? `${s} (${labels[s]})` : s, s));
+  const want = new URLSearchParams(location.search).get("seq");
+  if (seqs.includes(want)) $("seqSel").value = want;
+  await loadSeq($("seqSel").value);
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
