@@ -11,15 +11,14 @@ Per frame t, all masks are decided one-to-one:
               into the frame, those on the surface seen now (depth within --tol0 + --tol_rel x (distance the voxel was
               measured from + its distance now)) are compared with the mask in 2D (DA3 depth of one surface differs by a
               few % of the viewing distance, mostly along the viewing ray)
-  2 predict   masks left vs confirmed objects seen in the last --recent frames, not taken: their centroid predicted at
-              constant velocity from the last two observations; the mask's centroid within --tol0 + --tol_rel x camera
-              distance + --tol_speed x frames since seen of it, its size 1/3-3x, and appearance cos >= --recent_app
-              (--low_app for a low-confidence mask: blur and occlusion change its look); the best-looking pair first
+  2 follow    masks left vs the confirmed objects of the last frame carried here by optical flow (DIS; pixel
+              correspondence, no motion model): a mask overlapping where an object went (IoU >= 0.5) is that object;
+              the largest overlaps first
   3 new       masks left with confidence (sigmoid(object score) x predicted IoU) >= --min_conf start an object; others
               get no id; an object seen --min_frames times is confirmed (gets an id)
 After the decisions:
-  merge       two confirmed ids competing for one mask (one takes it while the other, live and not taken, is predicted
-              right there and looks at least as alike) in --merge_k frames, never seen apart in one frame: one object
+  merge       two confirmed ids competing for one mask (one takes it while the other, not taken, was carried there by the
+              flow and looks at least as alike, >= --app) in --merge_k frames, never seen apart in one frame: one object
   part        a confirmed object whose last voxels lie >= --part_in inside a larger object's mask in --part_k frames
               (evidence share >= --part_ratio, banks alike >= --part_app) reports the larger one's id, until it moves
               relative to it
@@ -38,6 +37,7 @@ import json
 import time
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from assoc_dyn import save
@@ -62,7 +62,7 @@ def main(args):
     vcen, vdist = np.zeros((0, 3)), np.zeros(0)            # voxel centres (by row), camera distance they were measured from
     seen, rid, frames, stages = [], {}, [], []
     apart, compete, alias = set(), collections.Counter(), {}   # duplicate merge: pairs seen apart, evidence; rid aliases
-    bank, recent = {}, {}                                  # object -> features; object -> last frame seen (live objects)
+    bank = {}                                              # object -> appearance features
     track = collections.defaultdict(list)                  # object -> last observations [(t, centroid, extent)]
     born, last_seen, co = {}, {}, collections.defaultdict(set)   # first / last frame seen, objects seen in a frame with it
     parent, linkc, linkp, lastvx = {}, {}, {}, {}          # part -> whole, part's / whole's centroid when linked, last voxels
@@ -75,7 +75,7 @@ def main(args):
         pv.lab[pv.lab == lose] = keep; vv.lab[vv.lab == lose] = keep
         if lose in bank:
             bank[keep] = np.concatenate([bank.get(keep, bank[lose][:0]), bank[lose]])[-args.bank:]
-        for d_ in (bank, recent, track):
+        for d_ in (bank, track):
             d_.pop(lose, None)
         rid[lose] = rid[keep]                              # anything still holding it reads as keep
         for ii, oo in assign.items():
@@ -129,6 +129,9 @@ def main(args):
                        for o_ in set(m["psh"]) | set(sv)}
 
     log, tm = collections.Counter(), collections.Counter()
+    prev = None                                            # the last frame: (gray image, object of each pixel, -1: none)
+    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    yy, xx = np.mgrid[0:S, 0:S]
     for t in range(args.frames or n_fr):
         t0 = time.time()
         z = np.load(src / f"frame_{t:06d}.npz")
@@ -147,6 +150,22 @@ def main(args):
         if len(dead):
             pv.lab[dead] = -1; pv.conf[dead] = 0
         tm["load"] += time.time() - t0; t0 = time.time()
+        # the last frame's objects carried here by optical flow (backward flow: where each pixel was)
+        img = cv2.resize(cv2.imread(str(run / f"frames/{t:06d}.jpg"), cv2.IMREAD_GRAYSCALE), (S, S), interpolation=cv2.INTER_AREA)
+        wn, wa, warped = {}, {}, []                        # (mask label, object) -> pixels in common; object -> carried pixels
+        if prev is not None:
+            fl = dis.calc(img, prev[0], None)
+            pu = np.round(xx + fl[..., 0]).astype(int); pq = np.round(yy + fl[..., 1]).astype(int)
+            inside = (pu >= 0) & (pu < S) & (pq >= 0) & (pq < S)
+            warp = np.where(inside, prev[1][pq.clip(0, S - 1), pu.clip(0, S - 1)], -1)
+            on = warp >= 0
+            wa = dict(zip(*np.unique(warp[on], return_counts=True)))
+            both = on & (lab > 0)
+            for (k_, o_), n_ in zip(*np.unique(np.stack([lab[both].astype(np.int64), warp[both]], 1), axis=0, return_counts=True)):
+                wn[int(k_), int(o_)] = int(n_)
+            warped = sorted(int(o_) for o_ in wa)
+        larea = np.bincount(lab.ravel())
+        iou = lambda k_, o_: wn.get((k_, o_), 0) / (larea[k_] + wa[o_] - wn.get((k_, o_), 0)) if (k_, o_) in wn else 0.0
         # masks
         lg = lab[gv, gu]
         uv = z["uv"].astype(int).clip(0, S - 1)
@@ -181,31 +200,13 @@ def main(args):
         for s, i, o in sorted(cands, reverse=True):
             if i not in assign and o not in used:
                 assign[i] = o; used.add(o); log["place"] += 1; stage[i] = "place"
-        # 2 predicted position
-        live = [o for o, tt in recent.items() if t - tt <= args.recent]
+        # 2 follow: where the last frame's objects went
         cam = vox.c2w[t][:3, 3]
-
-        def predicted(o):
-            """o's centroid predicted at constant velocity (capped at --max_speed) and its tolerance now."""
-            h = track[o]; (t1, c1, e1) = h[-1]
-            v = (c1 - h[-2][1]) / (t1 - h[-2][0]) if len(h) >= 2 and t1 > h[-2][0] else np.zeros(3)
-            if np.linalg.norm(v) > args.max_speed:
-                v *= args.max_speed / np.linalg.norm(v)
-            cp = c1 + v * (t - t1)
-            return cp, args.tol0 + args.tol_rel * np.linalg.norm(cp - cam) + args.tol_speed * (t - t1), e1
-        cands = []
-        for o in live:
-            if o in used or o not in rid:                  # only established objects are followed
-                continue
-            cp, tol, e1 = predicted(o)
-            for i, m in enumerate(ms):
-                if i in assign or np.linalg.norm(m["cen"] - cp) > tol or not (1 / 3 <= m["ext"] / max(e1, 1e-3) <= 3):
-                    continue
-                if app(m, o) >= (args.recent_app if m["c"] >= args.min_conf else args.low_app):
-                    cands.append((-app(m, o), i, o))
+        cands = [(-iou(m["k"], o), i, o) for i, m in enumerate(ms) if i not in assign for o in warped
+                 if o not in used and o in rid and iou(m["k"], o) >= 0.5]
         for _, i, o in sorted(cands):
             if i not in assign and o not in used:
-                assign[i] = o; used.add(o); log["predict"] += 1; stage[i] = "predict"
+                assign[i] = o; used.add(o); log["follow"] += 1; stage[i] = "follow"
         # 3 new
         for i, m in enumerate(ms):
             if i in assign:
@@ -215,8 +216,8 @@ def main(args):
             else:
                 log["no id"] += 1
         tm["decide"] += time.time() - t0; t0 = time.time()
-        # duplicate ids of one object: a mask taken by o while another live confirmed object p (not taken this frame)
-        #   was predicted right there and looks at least as alike -> evidence; merged after --merge_k such frames unless
+        # duplicate ids of one object: a mask taken by o while another confirmed object p (not taken this frame) was
+        #   carried right there by the flow and looks at least as alike -> evidence; merged after --merge_k frames unless
         #   they were ever seen as separate masks in one frame (the later id joins the earlier)
         ids_now = [o for o in assign.values() if o in rid]
         for a_ in ids_now:
@@ -228,11 +229,10 @@ def main(args):
                 if o not in rid:
                     continue
                 m = ms[i]
-                for p_ in live:
+                for p_ in warped:
                     if p_ == o or p_ in used or p_ not in rid or p_ not in track:
                         continue
-                    cp, tol, _ = predicted(p_)
-                    if np.linalg.norm(m["cen"] - cp) <= tol and app(m, p_) >= args.recent_app and app(m, p_) >= app(m, o):
+                    if iou(m["k"], p_) >= 0.5 and app(m, p_) >= args.app and app(m, p_) >= app(m, o):
                         key = (min(o, p_), max(o, p_))
                         if key in apart:
                             continue
@@ -290,7 +290,6 @@ def main(args):
             seen[o] += 1
             if seen[o] >= args.min_frames and o not in rid:
                 rid[o] = len(rid) + 1
-            recent[o] = t
             track[o] = (track[o] + [(t, m["cen"], m["ext"])])[-3:]
             if o not in bank:
                 bank[o] = m["f"][None]
@@ -311,14 +310,17 @@ def main(args):
             alias[rid[o]] = rid[c]
             pv.lab[pv.lab == o] = c; vv.lab[vv.lab == o] = c
             bank[c] = np.concatenate([bank[c], bank.pop(o)])[-args.bank:]
-            for d_ in (recent, track):                     # its current state is the new observation's
-                if o in d_:
-                    d_[c] = d_.pop(o)
+            if o in track:                                 # its current state is the new observation's
+                track[c] = track.pop(o)
             last_seen[c] = t; co[c] |= co[o]
             rid[o] = rid[c]; seen[c] += seen[o]
             for ii, oo in assign.items():
                 if oo == o:
                     assign[ii] = c
+        om = np.full((S, S), -1, np.int64)                 # this frame's objects, for the next frame's flow
+        for i, o in assign.items():
+            om[lab == ms[i]["k"]] = o
+        prev = (img, om)
         frames.append((lab, {ms[i]["k"]: rid.get(root(o), 0) for i, o in assign.items()}))
         stages.append({ms[i]["k"]: [stage.get(i, "?"), rid.get(root(o), 0), float(ms[i]["c"])] for i, o in assign.items()})
         tm["update"] += time.time() - t0
@@ -349,27 +351,22 @@ if __name__ == "__main__":
     ap.add_argument("--output", default=str(PERSIST_EGO / "output"))
     ap.add_argument("--src", default="sam_v3", help="sam_points/<src> (sam_points.py --save_emb)")
     ap.add_argument("--prompts", default="v3")
-    ap.add_argument("--tag", default="lean2")
+    ap.add_argument("--tag", default="lean3")
     ap.add_argument("--voxel", type=float, default=0.03)
     ap.add_argument("--frames", type=int, default=0, help="first N frames only (0 = all)")
     # 1 place
     ap.add_argument("--min_space", type=float, default=0.3, help="place overlap needed")
     ap.add_argument("--veto", type=float, default=0.65, help="place match needs appearance cos >= this")
     ap.add_argument("--residue", type=float, default=0.05, help="place match refused if a mask off the object's place looks this much more like it (0 = off)")
-    # 2 predict (tol0 / tol_rel are also the depth error the place overlap allows)
-    ap.add_argument("--tol0", type=float, default=0.03, help="tolerance base (m)")
-    ap.add_argument("--tol_rel", type=float, default=0.04, help="tolerance per metre of camera distance (depth error)")
-    ap.add_argument("--tol_speed", type=float, default=0.05, help="predict: tolerance growth per frame since last seen (m)")
-    ap.add_argument("--max_speed", type=float, default=0.3, help="predict: velocity cap (m/frame)")
-    ap.add_argument("--recent", type=int, default=10, help="predict: objects seen in the last N frames")
-    ap.add_argument("--recent_app", type=float, default=0.7, help="predict / merge: appearance needed")
-    ap.add_argument("--low_app", type=float, default=0.5, help="predict: appearance needed for a low-confidence mask")
+    ap.add_argument("--tol0", type=float, default=0.03, help="depth error allowed: base (m)")
+    ap.add_argument("--tol_rel", type=float, default=0.04, help="depth error allowed per metre of camera distance")
     # 3 new
     ap.add_argument("--min_conf", type=float, default=0.8, help="confidence a mask needs to start an object (and to add to a bank)")
     ap.add_argument("--min_frames", type=int, default=3, help="sightings before an object is confirmed")
     ap.add_argument("--bank", type=int, default=16)
     ap.add_argument("--diverse", type=float, default=0.9)
     # after the decisions
+    ap.add_argument("--app", type=float, default=0.7, help="merge: appearance needed")
     ap.add_argument("--merge_k", type=int, default=3, help="duplicate merge: frames two ids competed for one mask (0 = off)")
     ap.add_argument("--part_k", type=int, default=3, help="part link: frames of evidence (0 = off)")
     ap.add_argument("--part_in", type=float, default=0.7, help="part link: share of the part's visible voxels inside the whole's mask")
