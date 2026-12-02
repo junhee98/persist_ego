@@ -69,6 +69,7 @@ def main(args):
     parent, linkc, linkp, lastvx = {}, {}, {}, {}          # part -> whole, part's / whole's centroid when linked, last voxels
     ppos, pneg = collections.Counter(), collections.Counter()   # (part, whole) evidence for / against
     home, reach, moved = {}, collections.Counter(), set()  # first centroid, largest extent, objects seen away from home
+    exts = collections.defaultdict(list)                   # object -> its observed extents (its size: the median)
 
     def absorb(a_, b_, assign):
         """Two ids of one object: the later joins the earlier (<tag>_final relabels past frames too)."""
@@ -143,11 +144,9 @@ def main(args):
         R = vox(t, gv, gu)
         zt = np.load(run / f"da3/results_output/frame_{t}.npz")
         D, K = zt["depth"], zt["intrinsics"]
-        X = unproject(D, K, vox.c2w[t])[gv, gu]
-        okp = vox.valid[gv, gu] & (D[gv, gu] > 0)
         vv.grow(len(vox.rows)); pv.grow(len(pxyz))
         if len(vox.rows) > len(vcen):                     # centres of new voxels
-            nc = np.zeros((len(vox.rows) - len(vcen), 3)); r = R[R >= len(vcen)]; x = X[R >= len(vcen)]
+            nc = np.zeros((len(vox.rows) - len(vcen), 3)); r = R[R >= len(vcen)]; x = vox.xyz[R >= len(vcen)]
             nc[r - len(vcen)] = x
             vcen = np.concatenate([vcen, nc]); vdist = np.concatenate([vdist, np.linalg.norm(nc - vox.c2w[t][:3, 3], axis=1)])
         dead = np.flatnonzero(pdeath == t)                 # dead prompts lose their votes
@@ -168,6 +167,15 @@ def main(args):
             for (k_, o_), n_ in zip(*np.unique(np.stack([lab[both].astype(np.int64), warp[both]], 1), axis=0, return_counts=True)):
                 wn[int(k_), int(o_)] = int(n_)
             warped = sorted(int(o_) for o_ in wa)
+            if args.carry_depth:                           # a mask with too little depth of its own takes the depth
+                Dw = np.where(inside, prev[2][pq.clip(0, S - 1), pu.clip(0, S - 1)], 0)   # its pixels had last frame,
+                Dg = (D > 0) & vox.valid                   #   carried by the flow (a held object keeps its distance)
+                n_own = np.bincount(lab[gv, gu][Dg[gv, gu]].ravel(), minlength=int(lab.max()) + 1)
+                few = np.flatnonzero(n_own < 5); few = few[few > 0]
+                fill = np.isin(lab, few) & (D == 0) & (Dw > 0)
+                D = np.where(fill, Dw, D); log["depth carried px"] += int(fill[gv, gu].sum())
+        X = unproject(D, K, vox.c2w[t])[gv, gu]
+        okp = vox.valid[gv, gu] & (D[gv, gu] > 0)
         larea = np.bincount(lab.ravel())
         iou = lambda k_, o_: wn.get((k_, o_), 0) / (larea[k_] + wa[o_] - wn.get((k_, o_), 0)) if (k_, o_) in wn else 0.0
         # masks
@@ -180,15 +188,13 @@ def main(args):
         ms = []
         for k in range(nk):
             sel = lg == k + 1
-            P = X[sel & okp]
-            if len(P) < 5:
-                continue
+            P = X[sel & okp]                               # < 5 points (sparse depth): 2D only (prompts, follow)
             prm = idx[p_in == k + 1]; prm = prm[prm >= 0]
             pl = pv.lab[prm]; pl = pl[pl >= 0]
-            cen = np.median(P, 0)
+            cen = np.median(P, 0) if len(P) >= 5 else None
             ms.append(dict(k=k + 1, prm=prm, vx=np.unique(R[sel & (R >= 0)]), c=float(conf[k]),
                            f=feat[k] / (np.linalg.norm(feat[k]) + 1e-6), cen=cen,
-                           ext=float(np.percentile(np.linalg.norm(P - cen, axis=1), 90)),
+                           ext=float(np.percentile(np.linalg.norm(P - cen, axis=1), 90)) if cen is not None else None,
                            psh=collections.Counter(pl.tolist()), npl=len(pl), sp={}))
         app = lambda m, o: float((bank[o] @ m["f"]).max()) if o in bank else 0.0
         assign, used, stage = {}, set(), {}
@@ -215,7 +221,7 @@ def main(args):
         for i, m in enumerate(ms):
             if i in assign:
                 continue
-            if m["c"] >= args.min_conf:
+            if m["c"] >= args.min_conf and m["cen"] is not None:   # an object starts where it is seen in 3D
                 o = len(seen); seen.append(0); assign[i] = o; log["new"] += 1; stage[i] = "new"
             else:
                 log["no id"] += 1
@@ -253,7 +259,7 @@ def main(args):
         if args.part_k:
             ownr = np.full(len(vox.rows), -1, np.int64); ext_now = {}
             for i, o in assign.items():
-                if o in rid:
+                if o in rid and ms[i]["cen"] is not None:
                     ownr[ms[i]["vx"]] = o; ext_now[o] = max(ext_now.get(o, 0.0), ms[i]["ext"])
             Rv = np.unique(R[R >= 0])
             for b in [b for b in lastvx if b in rid and b in track]:
@@ -277,7 +283,7 @@ def main(args):
             for b in parent:
                 linkp.setdefault(b, track[root(b)][-1][1] if root(b) in track else None)
             for i, o in assign.items():                    # a part that moved relative to its whole is its own object again
-                if o in parent:
+                if o in parent and ms[i]["cen"] is not None:
                     w_ = root(o)
                     rel = ms[i]["cen"] - linkc[o] - ((track[w_][-1][1] - linkp[o]) if w_ in track and linkp.get(o) is not None else 0)
                     if np.linalg.norm(rel) > 2 * (args.tol0 + args.tol_rel * np.linalg.norm(linkc[o] - cam)):
@@ -289,15 +295,16 @@ def main(args):
             born.setdefault(o, t); last_seen[o] = t; co[o] |= now - {o}
         for i, o in assign.items():
             m = ms[i]
-            lastvx[o] = m["vx"]
             pv.add(m["prm"], o); vv.add(m["vx"], o)
             seen[o] += 1
             if seen[o] >= args.min_frames and o not in rid:
                 rid[o] = len(rid) + 1
-            track[o] = (track[o] + [(t, m["cen"], m["ext"])])[-3:]
-            home.setdefault(o, m["cen"]); reach[o] = max(reach[o], m["ext"])
-            if np.linalg.norm(m["cen"] - home[o]) > reach[o] + args.tol0 + args.tol_rel * np.linalg.norm(m["cen"] - cam):
-                moved.add(o)                               # seen outside the sphere it filled at first: it moves
+            if m["cen"] is not None:                       # where it is: only when seen in 3D
+                lastvx[o] = m["vx"]
+                track[o] = (track[o] + [(t, m["cen"], m["ext"])])[-3:]
+                home.setdefault(o, m["cen"]); reach[o] = max(reach[o], m["ext"]); exts[o].append(m["ext"])
+                if np.linalg.norm(m["cen"] - home[o]) > reach[o] + args.tol0 + args.tol_rel * np.linalg.norm(m["cen"] - cam):
+                    moved.add(o)                           # seen outside the sphere it filled at first: it moves
             if o not in bank:
                 bank[o] = m["f"][None]
             elif m["c"] >= args.min_conf and (bank[o] @ m["f"]).max() < args.diverse:
@@ -336,7 +343,7 @@ def main(args):
         om = np.full((S, S), -1, np.int64)                 # this frame's objects, for the next frame's flow
         for i, o in assign.items():
             om[lab == ms[i]["k"]] = o
-        prev = (img, om)
+        prev = (img, om, D)
         frames.append((lab, {ms[i]["k"]: rid.get(root(o), 0) for i, o in assign.items()}))
         stages.append({ms[i]["k"]: [stage.get(i, "?"), rid.get(root(o), 0), float(ms[i]["c"])] for i, o in assign.items()})
         tm["update"] += time.time() - t0
@@ -344,6 +351,7 @@ def main(args):
             print(f"frame {t + 1}/{n_fr}: {len(seen)} objects, {len(rid)} ids, {dict(log)} | s/frame "
                   + " ".join(f"{k} {v / (t + 1):.3f}" for k, v in tm.items()), flush=True)
     save(run, args.tag, frames, [[] for _ in frames], {"n_instances": len(rid), "objects_created": len(seen),
+                                                       "moved_ids": sorted({int(rid[o]) for o in moved if o in rid and np.median(exts[o]) <= args.part_max}),   # objects, not walls
                                                        "events": dict(log), "params": vars(args),
                                                        "sec_per_frame": {k: v / len(frames) for k, v in tm.items()}})
     for c in parent:                                       # parts report their whole in the final record too
@@ -356,7 +364,8 @@ def main(args):
                 i = alias[i]; vis.add(i)
             return i
         save(run, f"{args.tag}_final", [(lab, {k: final(i) for k, i in a.items()}) for lab, a in frames],
-             [[] for _ in frames], {"aliases": {int(k): int(final(k)) for k in alias}, "online_tag": args.tag})
+             [[] for _ in frames], {"aliases": {int(k): int(final(k)) for k in alias}, "online_tag": args.tag,
+                                    "moved_ids": sorted({int(final(rid[o])) for o in moved if o in rid and np.median(exts[o]) <= args.part_max})})
     json.dump(stages, open(run / "sam31" / args.tag / "merged/stages.json", "w"))
     print(f"{len(seen)} objects, {len(rid)} ids, {dict(log)} | s/frame " + " ".join(f"{k} {v / len(frames):.3f}" for k, v in tm.items()), flush=True)
 
@@ -374,6 +383,7 @@ if __name__ == "__main__":
     ap.add_argument("--min_space", type=float, default=0.3, help="place overlap needed")
     ap.add_argument("--veto", type=float, default=0.65, help="place match needs appearance cos >= this")
     ap.add_argument("--residue", type=float, default=0.05, help="place match refused if a mask off the object's place looks this much more like it (0 = off)")
+    ap.add_argument("--carry_depth", type=int, default=1, help="a mask with < 5 depth samples takes last frame's depth carried by the flow (sparse depth)")
     ap.add_argument("--tol0", type=float, default=0.03, help="depth error allowed: base (m)")
     ap.add_argument("--tol_rel", type=float, default=0.04, help="depth error allowed per metre of camera distance")
     # 3 new

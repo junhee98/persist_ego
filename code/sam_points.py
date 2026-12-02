@@ -419,6 +419,8 @@ class Cands:
 def main(args):
     run = Path(args.output) / args.name
     ctx = {"run": run, "c2w": np.loadtxt(run / "da3/camera_poses.txt").reshape(-1, 4, 4)}
+    from export_viewer import load_valid_mask
+    ctx["valid"] = load_valid_mask(run / "valid_mask.png", S, S)
     if args.online:                                      # prompts made here, online, where no mask covers (needs --greedy)
         from prompt_online import OnlinePrompts
         assert args.nshards == 1
@@ -436,6 +438,7 @@ def main(args):
         sam.compile(args.batch)
     for t in range(args.shard, len(ctx["c2w"]), args.nshards):
         r = process_frame(sam, ctx, t, args)
+        r["label"][~ctx["valid"]] = 0                    # no image there (EgoLifter's valid-pixel mask): no mask
         if args.flow_prompts:
             ctx["prev"] = (gray(ctx, t), r["label"])
         if "maps" in r:

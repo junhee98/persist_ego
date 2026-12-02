@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4D Instance Viewer</title>
+<style>
+  :root { --bg:#111317; --panel:#1a1d23; --line:#2a2e36; --fg:#e6e8eb; --dim:#8b919c; --acc:#ffcc33; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:13px/1.4 system-ui, sans-serif; }
+  body { display:flex; flex-direction:column; }
+  header { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:14px; margin:0; font-weight:600; }
+  label { color:var(--dim); display:flex; gap:6px; align-items:center; }
+  select, button, input[type=text] { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:3px 8px; font:inherit; }
+  button { cursor:pointer; }
+  #slider { flex:1; min-width:200px; }
+  #status { color:var(--dim); font-variant-numeric:tabular-nums; }
+  main { flex:1; display:grid; grid-template-columns:2fr 1fr; gap:6px; padding:6px; min-height:0; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:6px; min-height:0; min-width:0; position:relative; overflow:hidden; }
+  #view3d canvas { display:block; }
+  #side { display:flex; flex-direction:column; gap:6px; min-height:0; }
+  #imgWrap { position:relative; aspect-ratio:1; width:100%; }
+  #imgWrap img, #imgWrap canvas { position:absolute; inset:0; width:100%; height:100%; }
+  #ids { flex:1; overflow:auto; padding:6px; display:flex; flex-wrap:wrap; gap:4px; align-content:flex-start; }
+  .chip { display:inline-flex; gap:4px; align-items:center; padding:1px 6px; border:1px solid var(--line); border-radius:10px; cursor:pointer; font-variant-numeric:tabular-nums; }
+  .chip i { width:10px; height:10px; border-radius:2px; display:inline-block; }
+  .chip.on { border-color:var(--acc); }
+  .chip.mv { font-weight:700; }
+  .hint { position:absolute; left:8px; bottom:6px; color:var(--dim); font-size:12px; pointer-events:none; }
+  h2 { font-size:12px; margin:0; padding:6px 8px 0; color:var(--dim); font-weight:600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>4D viewer</h1>
+  <label>Seq <select id="seqSel"></select></label>
+  <label title="SAM masks on the RGB panel: filled with the linker id colour (grey: no id), white outlines = every SAM mask">Masks <select id="maskSel">
+    <option value="fill">id fill + outlines</option><option value="outline">outlines</option><option value="off">off</option></select></label>
+  <label title="points on the RGB panel"><input type="checkbox" id="ptsChk" checked> 2D points</label>
+  <label>Color <select id="colorSel"><option value="id">id</option><option value="rgb">RGB</option></select></label>
+  <label title="static points (not moved ids) of past frames">History <select id="histSel">
+    <option value="grow">up to now</option><option value="all">whole sequence</option><option value="off">off</option></select></label>
+  <label title="moved objects show only their last N frames: no ghosts">Moved trail <select id="trailSel">
+    <option>0</option><option selected>3</option><option>10</option><option>30</option></select></label>
+  <label title="centre path of each moved id up to now (with focus: the focused ids only)"><input type="checkbox" id="pathChk"> paths</label>
+  <label><input type="checkbox" id="followChk"> follow camera</label>
+  <label>pt <input type="range" id="ptSize" min="0.5" max="5" step="0.5" value="1.5" style="width:70px"></label>
+  <label>focus ids <input type="text" id="focus" placeholder="e.g. 239, 12" size="10"></label>
+  <button id="playBtn">▶ Play</button>
+  <label>fps <select id="fpsSel"><option>5</option><option selected>10</option><option>20</option><option>30</option></select></label>
+  <input type="range" id="slider" min="0" max="0" value="0">
+  <span id="status"></span>
+</header>
+<main>
+  <div class="panel" id="view3d"><div class="hint">drag: orbit · right-drag: pan · wheel: zoom · space: play · ←/→: step</div></div>
+  <div id="side">
+    <div class="panel"><h2>RGB + SAM masks (id colour) + current points</h2><div id="imgWrap"><img id="img" alt="current RGB frame"><canvas id="mk" width="504" height="504"></canvas><canvas id="ov" width="504" height="504"></canvas></div></div>
+    <div class="panel" style="flex:1;display:flex;flex-direction:column"><h2>ids seen now (bold: moved) — click to focus</h2><div id="ids"></div></div>
+  </div>
+</main>
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "./vendor/OrbitControls.js";
+
+const $ = (id) => document.getElementById(id);
+const el3 = $("view3d");
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(devicePixelRatio); el3.prepend(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x111317);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.02, 200); camera.position.set(0, 4, 6);
+const controls = new OrbitControls(camera, renderer.domElement);
+const grid = new THREE.GridHelper(20, 20, 0x333842, 0x24272e); scene.add(grid);
+
+let D = null, frame = 0, playing = false, timer = null;
+const objs = [];
+
+function idColor(id) {   // stable colour per id; 0 (no id) grey
+  if (!id) return [0.45, 0.45, 0.45];
+  const c = new THREE.Color().setHSL((id * 0.618034) % 1, 0.75, 0.55); return [c.r, c.g, c.b];
+}
+
+function resize() {
+  const w = el3.clientWidth, h = el3.clientHeight;
+  renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(el3);
+
+async function seqList() {
+  const seqs = await (await fetch("seqs.json")).json();
+  const ok = await Promise.all(seqs.map((s) => fetch(`data/${s}/4d/meta.json`, { method: "HEAD" }).then((r) => r.ok).catch(() => false)));
+  return seqs.filter((_, i) => ok[i]);
+}
+
+async function load(seq) {
+  $("status").textContent = "loading…";
+  const base = `data/${seq}/4d`;
+  const [meta, xyz, rgb, ids] = await Promise.all([fetch(`${base}/meta.json`).then((r) => r.json()),
+    ...["xyz", "rgb", "ids"].map((n) => fetch(`${base}/${n}.bin`).then((r) => r.arrayBuffer()))]);
+  const P = new Int16Array(xyz), C = new Uint8Array(rgb), I = new Uint16Array(ids);
+  const moved = new Set(meta.moved_ids), n = meta.counts.length;
+  // split into static / moved points, both in frame order; per-frame start offsets
+  const part = { s: { idx: [], start: [] }, m: { idx: [], start: [] } };
+  let o = 0;
+  for (let t = 0; t < n; t++) {
+    part.s.start.push(part.s.idx.length); part.m.start.push(part.m.idx.length);
+    for (let k = 0; k < meta.counts[t]; k++, o++) (moved.has(I[o]) ? part.m : part.s).idx.push(o);
+  }
+  for (const p of Object.values(part)) p.start.push(p.idx.length);
+  for (const ob of objs) { scene.remove(ob); ob.geometry?.dispose(); }
+  objs.length = 0;
+  const geoms = {};
+  for (const [k, p] of Object.entries(part)) {
+    const N = p.idx.length, pos = new Float32Array(N * 3), crgb = new Float32Array(N * 3), cid = new Float32Array(N * 3), pid = new Uint16Array(N);
+    p.idx.forEach((j, i) => {
+      for (let a = 0; a < 3; a++) { pos[i * 3 + a] = P[j * 3 + a] / 100; crgb[i * 3 + a] = C[j * 3 + a] / 255; }
+      const c = idColor(I[j]); cid.set(c, i * 3); pid[i] = I[j];
+    });
+    geoms[k] = { pos: new THREE.BufferAttribute(pos, 3), rgb: crgb, id: cid, pid, col: new THREE.BufferAttribute(new Float32Array(N * 3), 3), start: p.start };
+  }
+  const mk = (g, colorMul) => {   // Points sharing g's attributes, own draw range
+    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", g.pos); geo.setAttribute("color", g.col);
+    const ob = new THREE.Points(geo, new THREE.PointsMaterial({ vertexColors: true, size: 0.015, color: new THREE.Color(colorMul, colorMul, colorMul) }));
+    ob.frustumCulled = false; scene.add(ob); objs.push(ob); return ob;
+  };
+  const hist = mk(geoms.s, 0.55), cur = mk(geoms.s, 1), mov = mk(geoms.m, 1);
+  // moved ids: centre per frame -> paths
+  const cen = new Map();
+  const gm = geoms.m;
+  for (let t = 0; t < n; t++) {
+    const acc = new Map();
+    for (let i = gm.start[t]; i < gm.start[t + 1]; i++) {
+      const id = gm.pid[i]; const a = acc.get(id) || [0, 0, 0, 0];
+      a[0] += gm.pos.array[i * 3]; a[1] += gm.pos.array[i * 3 + 1]; a[2] += gm.pos.array[i * 3 + 2]; a[3]++; acc.set(id, a);
+    }
+    for (const [id, a] of acc) if (a[3] >= 5) { if (!cen.has(id)) cen.set(id, []); cen.get(id).push([t, a[0] / a[3], a[1] / a[3], a[2] / a[3]]); }
+  }
+  const paths = [];
+  for (const [id, pts] of cen) {
+    const geo = new THREE.BufferGeometry().setFromPoints(pts.map((q) => new THREE.Vector3(q[1], q[2], q[3])));
+    const ln = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: new THREE.Color(...idColor(id)) }));
+    ln.frustumCulled = false; scene.add(ln); objs.push(ln); paths.push({ id, ln, ts: pts.map((q) => q[0]) });
+  }
+  // camera: trajectory + frustum
+  const c2w = meta.c2w.map((a) => new THREE.Matrix4().set(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], 0, 0, 0, 1));
+  const traj = new THREE.Line(new THREE.BufferGeometry().setFromPoints(c2w.map((m) => new THREE.Vector3().setFromMatrixPosition(m))),
+    new THREE.LineBasicMaterial({ color: 0x555b66 }));
+  scene.add(traj); objs.push(traj);
+  const K = meta.K, S = meta.size, z = 0.25;
+  const corners = [[0, 0], [S, 0], [S, S], [0, S]].map(([u, v]) => new THREE.Vector3((u - K[0][2]) / K[0][0] * z, (v - K[1][2]) / K[1][1] * z, z));
+  const fr = [];
+  corners.forEach((c, i) => fr.push(new THREE.Vector3(), c, c, corners[(i + 1) % 4]));
+  const frustum = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(fr), new THREE.LineBasicMaterial({ color: 0xffcc33 }));
+  frustum.matrixAutoUpdate = false; scene.add(frustum); objs.push(frustum);
+  D = { seq, meta, n, geoms, hist, cur, mov, paths, c2w, frustum, P, I, moved, start: (() => { const s = [0]; meta.counts.forEach((c) => s.push(s.at(-1) + c)); return s; })() };
+  $("slider").max = n - 1;
+  recolor(); fit(); setFrame(Math.min(frame, n - 1));
+}
+
+function focusSet() { return new Set($("focus").value.split(/[,\s]+/).filter(Boolean).map(Number)); }
+
+function recolor() {
+  if (!D) return;
+  const F = focusSet(), mode = $("colorSel").value;
+  for (const g of Object.values(D.geoms)) {
+    const src = mode === "id" ? g.id : g.rgb, dst = g.col.array;
+    for (let i = 0; i < g.pid.length; i++) {
+      const k = F.size && !F.has(g.pid[i]) ? 0.18 : 1;
+      dst[i * 3] = src[i * 3] * k; dst[i * 3 + 1] = src[i * 3 + 1] * k; dst[i * 3 + 2] = src[i * 3 + 2] * k;
+    }
+    g.col.needsUpdate = true;
+  }
+  for (const p of D.paths) p.ln.material.opacity = 1;
+  drawOverlay();
+}
+
+function fit() {   // robust bounds (5-95th percentiles) of the static points; grid on the floor
+  const a = D.geoms.s.pos.array, q = [0, 1, 2].map((k) => { const v = []; for (let i = k; i < a.length; i += 3 * 50) v.push(a[i]); v.sort((x, y) => x - y); return [v[Math.floor(v.length * 0.05)], v[Math.floor(v.length * 0.95)]]; });
+  const c = new THREE.Vector3(...q.map(([lo, hi]) => (lo + hi) / 2)), r = Math.hypot(...q.map(([lo, hi]) => hi - lo));
+  grid.position.y = q[1][0];
+  controls.target.copy(c); camera.position.copy(c).add(new THREE.Vector3(0, r * 0.6, r * 0.5)); controls.update();
+}
+
+function setFrame(t) {
+  if (!D) return;
+  frame = t; $("slider").value = t;
+  const gs = D.geoms.s, gm = D.geoms.m, h = $("histSel").value, tr = +$("trailSel").value;
+  D.hist.visible = h !== "off";
+  D.hist.geometry.setDrawRange(0, h === "all" ? gs.pid.length : gs.start[t]);
+  D.cur.geometry.setDrawRange(gs.start[t], gs.start[t + 1] - gs.start[t]);
+  const a = gm.start[Math.max(0, t - tr)]; D.mov.geometry.setDrawRange(a, gm.start[t + 1] - a);
+  const F = focusSet();
+  for (const p of D.paths) {
+    let k = 0; while (k < p.ts.length && p.ts[k] <= t) k++;
+    p.ln.geometry.setDrawRange(0, k); p.ln.visible = $("pathChk").checked && k > 1 && (!F.size || F.has(p.id));
+  }
+  D.frustum.matrix.copy(D.c2w[t]);
+  if ($("followChk").checked) {
+    const m = D.c2w[t], e = m.elements, pos = new THREE.Vector3().setFromMatrixPosition(m);
+    const fwd = new THREE.Vector3(e[8], e[9], e[10]), up = new THREE.Vector3(-e[4], -e[5], -e[6]);
+    camera.position.copy(pos).addScaledVector(fwd, -0.6).addScaledVector(up, 0.15); camera.up.copy(up);
+    controls.target.copy(pos).addScaledVector(fwd, 2); controls.update(); camera.up.set(0, 1, 0);
+  }
+  $("img").src = `data/${D.seq}/images/${String(t).padStart(6, "0")}.jpg`;
+  loadMask(t);
+  drawOverlay(); listIds();
+  $("status").textContent = `frame ${t}/${D.n - 1} · ${D.meta.counts[t]} points now · ids: ${D.meta.tag}`;
+}
+
+const maskImg = new Image(), maskBuf = document.createElement("canvas"); maskBuf.width = maskBuf.height = 504;
+let maskData = null, maskFor = -1;
+maskImg.onload = () => {
+  const c = maskBuf.getContext("2d", { willReadFrequently: true }); c.clearRect(0, 0, 504, 504); c.drawImage(maskImg, 0, 0);
+  maskData = c.getImageData(0, 0, 504, 504).data; maskFor = +maskImg.dataset.t; drawMask();
+};
+maskImg.onerror = () => { maskData = null; drawMask(); };
+function loadMask(t) {   // masks/<t>.png: R, G = linker id, B = SAM mask label (export_4d.py)
+  if ($("maskSel").value === "off") { drawMask(); return; }
+  maskImg.dataset.t = t; maskImg.src = `data/${D.seq}/4d/masks/${String(t).padStart(6, "0")}.png`;
+}
+function drawMask() {
+  const ctx = $("mk").getContext("2d"); ctx.clearRect(0, 0, 504, 504);
+  const mode = $("maskSel").value;
+  if (mode === "off" || !maskData || maskFor !== frame) return;
+  const out = ctx.createImageData(504, 504), o = out.data, d = maskData, F = focusSet(), cache = new Map();
+  for (let y = 0; y < 504; y++) for (let x = 0; x < 504; x++) {
+    const i = (y * 504 + x) * 4, id = d[i] * 256 + d[i + 1], lab = d[i + 2];
+    const edge = (x < 503 && d[i + 6] !== lab) || (y < 503 && d[i + 504 * 4 + 2] !== lab);
+    if (edge && (lab || d[i + 6] || d[i + 504 * 4 + 2])) { o[i] = o[i + 1] = o[i + 2] = 255; o[i + 3] = 220; continue; }
+    if (mode !== "fill" || !lab) continue;
+    if (F.size && !F.has(id)) { o[i + 3] = 0; continue; }
+    if (!cache.has(id)) cache.set(id, idColor(id).map((v) => v * 255));
+    const c = cache.get(id); o[i] = c[0]; o[i + 1] = c[1]; o[i + 2] = c[2]; o[i + 3] = id ? 120 : 70;
+  }
+  ctx.putImageData(out, 0, 0);
+}
+
+function drawOverlay() {   // the current points projected back into the RGB frame
+  if (!D) return;
+  const ctx = $("ov").getContext("2d"); ctx.clearRect(0, 0, 504, 504);
+  if (!$("ptsChk").checked) return;
+  const t = frame, inv = D.c2w[t].clone().invert().elements, K = D.meta.K, F = focusSet(), mode = $("colorSel").value;
+  for (let o = D.start[t]; o < D.start[t + 1]; o++) {
+    const x = D.P[o * 3] / 100, y = D.P[o * 3 + 1] / 100, zz = D.P[o * 3 + 2] / 100;
+    const cx = inv[0] * x + inv[4] * y + inv[8] * zz + inv[12], cy = inv[1] * x + inv[5] * y + inv[9] * zz + inv[13], cz = inv[2] * x + inv[6] * y + inv[10] * zz + inv[14];
+    if (cz <= 0) continue;
+    const id = D.I[o]; if (F.size && !F.has(id)) continue;
+    const c = idColor(id);
+    ctx.fillStyle = mode === "id" ? `rgb(${c[0] * 255},${c[1] * 255},${c[2] * 255})` : "#ffcc33";
+    ctx.fillRect(K[0][0] * cx / cz + K[0][2] - 1.5, K[1][1] * cy / cz + K[1][2] - 1.5, 3, 3);
+  }
+}
+
+function listIds() {
+  const cnt = new Map();
+  for (let o = D.start[frame]; o < D.start[frame + 1]; o++) if (D.I[o]) cnt.set(D.I[o], (cnt.get(D.I[o]) || 0) + 1);
+  const F = focusSet();
+  $("ids").innerHTML = [...cnt].sort((a, b) => b[1] - a[1]).map(([id, k]) => {
+    const c = idColor(id);
+    return `<span class="chip${D.moved.has(id) ? " mv" : ""}${F.has(id) ? " on" : ""}" data-id="${id}"><i style="background:rgb(${c.map((v) => v * 255)})"></i>${id} <small>${k}</small></span>`;
+  }).join("");
+}
+
+$("ids").addEventListener("click", (e) => {
+  const ch = e.target.closest(".chip"); if (!ch) return;
+  const F = focusSet(), id = +ch.dataset.id; F.has(id) ? F.delete(id) : F.add(id);
+  $("focus").value = [...F].join(", "); recolor(); setFrame(frame);
+});
+$("slider").addEventListener("input", (e) => setFrame(+e.target.value));
+for (const id of ["histSel", "trailSel", "pathChk", "followChk"]) $(id).addEventListener("change", () => setFrame(frame));
+$("colorSel").addEventListener("change", recolor);
+$("maskSel").addEventListener("change", () => loadMask(frame));
+$("ptsChk").addEventListener("change", drawOverlay);
+$("focus").addEventListener("change", () => { recolor(); setFrame(frame); drawMask(); });
+$("ptSize").addEventListener("input", (e) => { for (const ob of objs) if (ob.isPoints) ob.material.size = e.target.value / 100; });
+function play(on) {
+  playing = on; $("playBtn").textContent = on ? "❚❚ Pause" : "▶ Play"; clearInterval(timer);
+  if (on) timer = setInterval(() => setFrame((frame + 1) % D.n), 1000 / +$("fpsSel").value);
+}
+$("playBtn").addEventListener("click", () => play(!playing));
+$("fpsSel").addEventListener("change", () => playing && play(true));
+addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" && e.target.type === "text") return;
+  if (e.code === "Space") { e.preventDefault(); play(!playing); }
+  if (e.code === "ArrowRight") setFrame(Math.min(frame + 1, D.n - 1));
+  if (e.code === "ArrowLeft") setFrame(Math.max(frame - 1, 0));
+});
+$("seqSel").addEventListener("change", (e) => { history.replaceState(null, "", `?seq=${e.target.value}`); load(e.target.value); });
+
+resize();
+renderer.setAnimationLoop(() => renderer.render(scene, camera));
+const seqs = await seqList();
+$("seqSel").innerHTML = seqs.map((s) => `<option>${s}</option>`).join("");
+const want = new URLSearchParams(location.search).get("seq");
+if (want && seqs.includes(want)) $("seqSel").value = want;
+frame = +(new URLSearchParams(location.search).get("t") || 0);
+if (seqs.length) load($("seqSel").value); else $("status").textContent = "no 4d exports (export_4d.py)";
+</script>
+</body>
+</html>

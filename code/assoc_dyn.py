@@ -76,15 +76,16 @@ def seen_part(Q, w2c, K, D, valid, tol=0.05):
 
 
 def save(run, tag, frames, states, info):
-    """sam31/<tag>/merged: per-frame id maps (910 px), tracks.json (+ info), states.json, and merged.pkl.gz."""
+    """sam31/<tag>/merged: per-frame id maps (frame size), tracks.json (+ info), states.json, and merged.pkl.gz."""
     out = run / "sam31" / tag
+    W = json.load(open(run / "frames/frames.json"))["K"]["w"]
     (out / "merged/ids").mkdir(parents=True, exist_ok=True)
     rle, n_inst = {}, collections.Counter()
     for t, (lab, assign) in enumerate(frames):
         lut = np.zeros(int(lab.max()) + 1, np.uint16)
         for k, i in assign.items():
             lut[k] = i
-        big = np.array(Image.fromarray(lut[lab]).resize((910, 910), Image.NEAREST))
+        big = np.array(Image.fromarray(lut[lab]).resize((W, W), Image.NEAREST))
         Image.fromarray(big).save(out / f"merged/ids/{t:06d}.png")
         ids = np.unique(big[big > 0])
         rle[t] = [{"obj_id": int(i), "prob": 1.0, "rle": mask_utils.encode(np.asfortranarray((big == i).astype(np.uint8)))} for i in ids]
@@ -93,7 +94,7 @@ def save(run, tag, frames, states, info):
                "instances": {i: {"label": "", "n_frames": c} for i, c in n_inst.items()}}, open(out / "merged/tracks.json", "w"), indent=1)
     json.dump(states, open(out / "merged/states.json", "w"))
     with gzip.open(out / "merged.pkl.gz", "wb") as fh:
-        pickle.dump({"prompt": "merged", "frame_size": [910, 910], "frames": rle}, fh)
+        pickle.dump({"prompt": "merged", "frame_size": [W, W], "frames": rle}, fh)
 
 
 def main(args):

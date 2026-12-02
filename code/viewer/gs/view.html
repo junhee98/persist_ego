@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Splat Viewer</title>
+<style>
+  :root { --bg:#111317; --panel:rgba(26,29,35,.92); --line:#2a2e36; --fg:#e6e8eb; --dim:#8b919c; --acc:#ffcc33; }
+  html, body { margin:0; height:100%; overflow:hidden; background:var(--bg); color:var(--fg); font:13px/1.4 system-ui, sans-serif; }
+  canvas { display:block; width:100%; height:100%; touch-action:none; }
+  .bar { position:absolute; left:10px; right:10px; top:10px; display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center;
+         background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
+  .bar h1 { font-size:14px; margin:0; font-weight:600; }
+  label { color:var(--dim); display:flex; gap:6px; align-items:center; }
+  select, button { background:#1a1d23; color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:3px 8px; font:inherit; cursor:pointer; }
+  button.on { border-color:var(--acc); color:var(--acc); }
+  #camSlider { width:180px; }
+  #status { color:var(--dim); font-variant-numeric:tabular-nums; }
+  .help { position:absolute; left:10px; bottom:10px; background:var(--panel); border:1px solid var(--line); border-radius:8px;
+          padding:8px 12px; color:var(--dim); font-size:12px; line-height:1.6; }
+  .help b { color:var(--fg); font-weight:600; }
+  #load { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim); pointer-events:none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="load">loading…</div>
+<div class="bar">
+  <h1>Splat viewer</h1>
+  <label>Scene <select id="seqSel"></select></label>
+  <button id="resetBtn" title="frame the whole scene (F)">Reset view</button>
+  <label title="jump to the wearer's camera at this frame">Wearer camera <input type="range" id="camSlider" min="0" max="0" value="0"></label>
+  <button id="camBtn" title="view from the selected wearer camera (C)">Go</button>
+  <label>Background <select id="bgSel"><option value="0.07,0.075,0.09">dark</option><option value="0.5,0.5,0.5">grey</option><option value="1,1,1">white</option></select></label>
+  <label>Move speed <select id="speedSel"><option value="1">slow</option><option value="2.5" selected>normal</option><option value="6">fast</option></select></label>
+  <span id="status"></span>
+</div>
+<div class="help" id="help">
+  <b>Left drag</b> orbit · <b>Right drag</b> pan · <b>Middle drag</b> look around · <b>Wheel</b> zoom<br>
+  <b>Double-click</b> set orbit centre on the surface · <b>W A S D</b> fly · <b>Q / E</b> down / up · <b>Shift</b> fast · <b>Ctrl</b> slow<br>
+  <b>F</b> reset view · <b>C</b> wearer camera · <b>H</b> hide this help
+</div>
+<script type="importmap">{ "imports": { "playcanvas": "https://cdn.jsdelivr.net/npm/playcanvas@2.24.1/build/playcanvas.mjs" } }</script>
+<script type="module">
+import * as pc from "playcanvas";
+import { CameraControls } from "https://cdn.jsdelivr.net/npm/playcanvas@2.24.1/scripts/esm/camera-controls.mjs";
+
+const $ = (id) => document.getElementById(id);
+const canvas = $("c");
+const app = new pc.Application(canvas, { mouse: new pc.Mouse(canvas), touch: new pc.TouchDevice(canvas), keyboard: new pc.Keyboard(window),
+  graphicsDeviceOptions: { antialias: false } });
+app.setCanvasFillMode(pc.FILLMODE_FILL_WINDOW); app.setCanvasResolution(pc.RESOLUTION_AUTO);
+addEventListener("resize", () => app.resizeCanvas());
+app.start();
+
+const world = new pc.Entity("world"); app.root.addChild(world);   // rotated so the scene's up is +y
+const cam = new pc.Entity("camera");
+cam.addComponent("camera", { clearColor: new pc.Color(0.07, 0.075, 0.09), fov: 60, nearClip: 0.02, farClip: 200 });
+app.root.addChild(cam);
+cam.setPosition(0, 2, 6);
+cam.addComponent("script");
+const controls = cam.script.create(CameraControls, { properties: { enableFly: true, focusPoint: new pc.Vec3(0, 0, 0) } });
+controls.rightButton = "pan"; controls.middleButton = "look";
+let splat = null, V = null, centers = null, opac = null, home = null;
+
+function worldPoint(p) { return world.getWorldTransform().transformPoint(new pc.Vec3(...p)); }
+function worldDir(d) { return world.getWorldTransform().transformVector(new pc.Vec3(...d)).normalize(); }
+
+function resetView() {   // the scene's middle (camera path centre), seen from above at an angle
+  if (!home) return;
+  controls.reset(home.focus, home.pos);
+}
+function goCamera(i) {   // look along the wearer's camera at frame index i
+  if (!V) return;
+  const m = V.c2w[i], p = worldPoint([m[3], m[7], m[11]]), f = worldDir([m[2], m[6], m[10]]);
+  controls.reset(p.clone().add(f.clone().mulScalar(1.5)), p);
+  $("status").textContent = `wearer camera at frame ${V.frames[i]}`;
+}
+
+async function load(seq) {
+  $("load").style.display = "flex"; $("load").textContent = "loading…";
+  if (splat) { splat.destroy(); splat = null; }
+  const base = `/data/${seq}/gs`;
+  V = await (await fetch(`${base}/view.json`)).json();
+  // world: rotate the scene's up (view.json) onto +y and centre the camera path at the origin
+  const up = new pc.Vec3(...V.up), y = pc.Vec3.UP, ax = new pc.Vec3().cross(up, y), ang = Math.acos(Math.min(1, Math.max(-1, up.dot(y))));
+  const q = ax.length() > 1e-6 ? new pc.Quat().setFromAxisAngle(ax.normalize(), ang * pc.math.RAD_TO_DEG) : new pc.Quat();
+  world.setLocalRotation(q); world.setLocalPosition(0, 0, 0);
+  const c = q.transformVector(new pc.Vec3(...V.centre)); world.setLocalPosition(-c.x, -c.y, -c.z);
+  cam.camera.fov = 60;
+  const asset = new pc.Asset(seq, "gsplat", { url: `${base}/${new URLSearchParams(location.search).get("ply") || "scene.ply"}` });
+  app.assets.add(asset);
+  await new Promise((res, rej) => { asset.ready(res); asset.on("error", rej); app.assets.load(asset); });
+  splat = new pc.Entity("splat"); splat.addComponent("gsplat", { asset }); world.addChild(splat);
+  const d = asset.resource.gsplatData;   // centres and opacity for double-click picking
+  centers = [d.getProp("x"), d.getProp("y"), d.getProp("z")]; opac = d.getProp("opacity");
+  const ext = Math.max(...V.c2w.map((m) => Math.hypot(m[3] - V.centre[0], m[7] - V.centre[1], m[11] - V.centre[2])));
+  home = { focus: new pc.Vec3(0, -0.8, 0), pos: new pc.Vec3(0, 1.2 * ext, 1.2 * ext) };   // above the camera path
+  $("camSlider").max = V.frames.length - 1;
+  const c0 = +(new URLSearchParams(location.search).get("cam") || 0);   // start from a wearer view (inside the
+  $("camSlider").value = c0; goCamera(c0);                                //  room, where it was trained)
+  $("load").style.display = "none";
+  $("status").textContent = `${d.numSplats.toLocaleString()} Gaussians`;
+}
+
+// double-click: the nearest opaque Gaussian centre close to the ray under the cursor becomes the orbit centre
+canvas.addEventListener("dblclick", (e) => {
+  if (!centers) return;
+  const r = canvas.getBoundingClientRect();
+  const from = cam.camera.screenToWorld(e.clientX - r.left, e.clientY - r.top, cam.camera.nearClip);
+  const to = cam.camera.screenToWorld(e.clientX - r.left, e.clientY - r.top, cam.camera.farClip);
+  const inv = world.getWorldTransform().clone().invert();
+  const o = inv.transformPoint(from), dir = inv.transformVector(to.clone().sub(from)).normalize();
+  const [X, Y, Z] = centers; let best = Infinity, bi = -1;
+  for (let i = 0; i < X.length; i++) {
+    if (opac[i] < 0) continue;                       // logit < 0: opacity < 0.5
+    const px = X[i] - o.x, py = Y[i] - o.y, pz = Z[i] - o.z, t = px * dir.x + py * dir.y + pz * dir.z;
+    if (t <= 0.05 || t >= best) continue;
+    const dx = px - t * dir.x, dy = py - t * dir.y, dz = pz - t * dir.z;
+    if (dx * dx + dy * dy + dz * dz < (0.004 + 0.01 * t) ** 2) { best = t; bi = i; }
+  }
+  if (bi < 0) return;
+  controls.focus(world.getWorldTransform().transformPoint(new pc.Vec3(X[bi], Y[bi], Z[bi])));
+});
+
+$("resetBtn").onclick = resetView;
+$("camBtn").onclick = () => goCamera(+$("camSlider").value);
+$("camSlider").oninput = (e) => goCamera(+e.target.value);
+$("bgSel").onchange = (e) => { const [r, g, b] = e.target.value.split(",").map(Number); cam.camera.clearColor = new pc.Color(r, g, b); };
+$("speedSel").onchange = (e) => { const s = +e.target.value; controls.moveSpeed = s; controls.moveFastSpeed = 3 * s; controls.moveSlowSpeed = s / 4; };
+$("speedSel").onchange({ target: $("speedSel") });
+addEventListener("keydown", (e) => {
+  if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") return;
+  if (e.code === "KeyF") resetView();
+  if (e.code === "KeyC") goCamera(+$("camSlider").value);
+  if (e.code === "KeyH") $("help").hidden = !$("help").hidden;
+});
+$("seqSel").onchange = (e) => { history.replaceState(null, "", `?seq=${e.target.value}`); load(e.target.value); };
+
+const seqs = (await (await fetch("/seqs.json")).json()).filter((s) => /_gs_(mps|full|static)$/.test(s));
+const ok = await Promise.all(seqs.map((s) => fetch(`/data/${s}/gs/view.json`, { method: "HEAD" }).then((r) => r.ok).catch(() => false)));
+const list = seqs.filter((_, i) => ok[i]);
+$("seqSel").innerHTML = list.map((s) => `<option>${s}</option>`).join("");
+const want = new URLSearchParams(location.search).get("seq");
+if (want && list.includes(want)) $("seqSel").value = want;
+if (list.length) load($("seqSel").value).catch((err) => { $("load").textContent = "load failed: " + err; });
+else $("load").textContent = "no scenes with view.json (gs_export_splat.py)";
+</script>
+</body>
+</html>

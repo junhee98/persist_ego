@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>GS scenes</title>
+<style>body{font-family:system-ui,sans-serif;margin:24px;background:#f4f5f7;color:#1b2030}a{display:block;margin:8px 0}</style>
+<h2>Gaussian splat scenes</h2><div id="l">loading…</div>
+<script>
+fetch("/seqs.json").then(r => r.json()).then(seqs => {
+  const gs = seqs.filter(s => s.endsWith("_gs_static") || s.endsWith("_gs_full") || s.endsWith("_gs_mps"));
+  document.getElementById("l").innerHTML = gs.map(s =>
+    `<a href="view.html?seq=${s}">${s}</a> <small>(<a href="index.html?url=/data/${s}/gs/scene.splat&cams=/data/${s}/gs/cams.json">old viewer</a>)</small>`).join("") || "none";
+});
+</script>
