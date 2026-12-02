@@ -24,8 +24,8 @@ After the decisions:
               relative to it
   re-id       an object confirmed (seen --reid_obs and 2x --reid_obs times) continues the confirmed object last seen
               before it was born, never seen in a frame with it, whose bank its views match best (>= --reid), ahead by
-              --margin of the runner-up among candidates not looking like the best one (>= --same_look: that object's
-              other ids). When neither was ever seen moving (outside the sphere it filled when first seen), the old
+              --margin of the runner-up among candidates that are not the best one's other ids (looking like it,
+              >= --same_look, or seen in one frame with it while both have moved: parts carried together). When neither was ever seen moving (outside the sphere it filled when first seen), the old
               one can only be where it was: refused farther than its size + the depth tolerance
 <tag>_final relabels past frames with the ids learnt later (merge, part, re-id). Prompts that died (sam_points.py
 --carve) lose their votes.
@@ -310,7 +310,8 @@ def main(args):
             sc = np.array([float((bank[o] @ bank[c_].T).max(1).mean()) for c_ in cands])
             b0 = int(np.argmax(sc))                        # runner-up: the best that does not look like the best itself
             other = [sc[j] for j in range(len(cands)) if j != b0
-                     and float((bank[cands[b0]] @ bank[cands[j]].T).max(1).mean()) < args.same_look]
+                     and float((bank[cands[b0]] @ bank[cands[j]].T).max(1).mean()) < args.same_look
+                     and not (cands[j] in co[cands[b0]] and cands[j] in moved and cands[b0] in moved)]   # moved together: its parts
             if sc[b0] < args.reid or (other and sc[b0] - max(other) < args.margin):
                 continue
             c = cands[b0]
@@ -366,7 +367,7 @@ if __name__ == "__main__":
     ap.add_argument("--output", default=str(PERSIST_EGO / "output"))
     ap.add_argument("--src", default="sam_v3f", help="sam_points/<src> (sam_points.py --save_emb --flow_prompts)")
     ap.add_argument("--prompts", default="v3f")
-    ap.add_argument("--tag", default="lean4f")
+    ap.add_argument("--tag", default="lean5")
     ap.add_argument("--voxel", type=float, default=0.03)
     ap.add_argument("--frames", type=int, default=0, help="first N frames only (0 = all)")
     # 1 place
