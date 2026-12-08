@@ -1,0 +1,44 @@
+diff --git a/gaussian_renderer/gsplat.py b/gaussian_renderer/gsplat.py
+index e052915..74cda62 100644
+--- a/gaussian_renderer/gsplat.py
++++ b/gaussian_renderer/gsplat.py
+@@ -96,7 +96,8 @@ def render(
+ 
+     # [1, H, W, 3] -> [3, H, W]
+     rendered_image = render_colors[0].permute(2, 0, 1)
+-    radii = info["radii"].squeeze(0) # [N,]
++    radii = info["radii"].squeeze(0) # [N,] (gsplat >= 1.5: [N, 2] -> max over x, y)
++    radii = radii.max(-1).values if radii.dim() == 2 else radii
+     try:
+         info["means2d"].retain_grad() # [1, N, 2]
+     except:
+diff --git a/scene/__init__.py b/scene/__init__.py
+index 85ff729..5ea0ee2 100644
+--- a/scene/__init__.py
++++ b/scene/__init__.py
+@@ -208,6 +208,11 @@ class Scene:
+             # TODO: handle multiple source paths
+             self.source_path = None
+             
++        if cfg.scene.get("extent_from_points", False):   # local patch: a wearer who barely moves (AEA) gives a camera
++            norm = self.scene_info.nerf_normalization     #   radius of ~0.3 m and prunes every Gaussian > 3 cm; use the
++            r_pts = float(np.median(np.linalg.norm(self.scene_info.point_cloud.points + norm["translate"], axis=1)))
++            print(f"scene extent: camera radius {norm['radius']:.2f}, median point distance {r_pts:.2f}")
++            norm["radius"] = max(norm["radius"], r_pts)   #   initial points' median distance from the cameras' centre
+         self.cameras_extent = self.scene_info.nerf_normalization["radius"]
+ 
+         self.train_cameras = self.scene_info.train_cameras
+diff --git a/utils/contrastive.py b/utils/contrastive.py
+index 841f619..1f4a9f0 100644
+--- a/utils/contrastive.py
++++ b/utils/contrastive.py
+@@ -188,7 +188,8 @@ def get_mask_onelabel(
+     if image_name.endswith(".png") or image_name.endswith(".jpg"):
+         image_name = image_name[:-4]
+     det_path = os.path.join(source_path, det_folder_name, image_name + ".pkl.gz")
+-    assert os.path.exists(det_path), f"Could not find detection file at {det_path}"
++    if not os.path.exists(det_path):          # no detection file (seq114: the last 138 frames have none): as no detections
++        return torch.zeros(1, dtype=torch.int32)
+     # det_path = glob.glob(os.path.join(source_path, det_folder_name, "**/*.pkl.gz"))[0]
+     # assert os.path.exists(det_path), f"Could not find detection file at {det_path}"
+ 
