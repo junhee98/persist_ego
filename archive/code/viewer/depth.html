@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DA3 MPS Alignment</title>
+<style>
+  :root { --bg:#111317; --panel:#1a1d23; --line:#2a2e36; --fg:#e6e8eb; --dim:#8b919c; --full:#4fc3f7; --crop:#ffb74d; --gt:#9ccc65; --mps:#ff5252; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:13px/1.4 system-ui, sans-serif; }
+  body { display:flex; flex-direction:column; }
+  header { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:14px; margin:0; font-weight:600; }
+  label { color:var(--dim); display:flex; gap:5px; align-items:center; }
+  select, button { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:3px 8px; font:inherit; cursor:pointer; }
+  #slider { flex:1; min-width:200px; }
+  #status { color:var(--dim); font-variant-numeric:tabular-nums; }
+  main { flex:1; display:grid; grid-template-columns:3fr 2fr; gap:6px; padding:6px; min-height:0; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:6px; min-height:0; min-width:0; position:relative; overflow:hidden; }
+  #view3d canvas { display:block; }
+  .hint { position:absolute; left:8px; bottom:6px; color:var(--dim); font-size:11px; pointer-events:none; }
+  #side { overflow:auto; display:flex; flex-direction:column; gap:6px; }
+  #grid { display:grid; grid-template-columns:1fr 1fr 1fr; gap:4px; padding:6px; }
+  figure { margin:0; } figure img { width:100%; display:block; border-radius:3px; background:#000; }
+  figcaption { color:var(--dim); font-size:11px; padding:2px 0; }
+  table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+  td, th { padding:3px 8px; border-bottom:1px solid var(--line); text-align:right; } th:first-child, td:first-child { text-align:left; }
+  th { color:var(--dim); font-weight:500; }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:2px; }
+  .note { color:var(--dim); font-size:12px; padding:0 8px 8px; }
+  @media (max-width: 800px) { main { grid-template-columns:1fr; grid-template-rows:60vh auto; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>DA3 + MPS alignment: full frame vs centre crop</h1>
+  <button id="play">▶</button>
+  <input id="slider" type="range" min="0" value="0">
+  <span id="status"></span>
+  <label><input type="checkbox" id="s_full" checked><span class="sw" style="background:var(--full)"></span>full</label>
+  <label><input type="checkbox" id="s_crop" checked><span class="sw" style="background:var(--crop)"></span>crop</label>
+  <label><input type="checkbox" id="s_gt"><span class="sw" style="background:var(--gt)"></span>GT</label>
+  <label><input type="checkbox" id="s_mps" checked><span class="sw" style="background:var(--mps)"></span>MPS</label>
+  <label>colour <select id="col"><option value="rgb">RGB</option><option value="set">per source</option></select></label>
+  <label>accumulate <select id="acc"><option>1</option><option>5</option><option>15</option><option>40</option><option value="9999" selected>all</option></select> frames</label>
+  <label>size <input type="range" id="psize" min="1" max="12" value="4"></label>
+  <button id="follow">follow camera</button><button id="ov">overview</button>
+</header>
+<main>
+  <div class="panel" id="view3d"><div class="hint">drag: orbit · right-drag: pan · wheel: zoom · space: play · ←/→: step</div></div>
+  <div id="side">
+    <div class="panel">
+      <div id="grid">
+        <figure><img id="i_rgb" alt="RGB"><figcaption>RGB (full frame, SAM input)</figcaption></figure>
+        <figure><img id="i_full" alt="full-frame DA3 aligned"><figcaption>full DA3 + MPS</figcaption></figure>
+        <figure><img id="i_crop" alt="crop DA3 aligned"><figcaption>crop DA3 + MPS</figcaption></figure>
+        <figure><img id="i_gt" alt="GT depth"><figcaption>GT depth (same colour scale)</figcaption></figure>
+        <figure><img id="i_efull" alt="full error"><figcaption>full |err|/GT (0 → 30%)</figcaption></figure>
+        <figure><img id="i_ecrop" alt="crop error"><figcaption>crop |err|/GT (0 → 30%)</figcaption></figure>
+      </div>
+    </div>
+    <div class="panel">
+      <table>
+        <thead><tr><th>this frame</th><th>median rel. err</th><th>within 10%</th><th>MPS pts used</th></tr></thead>
+        <tbody id="tb"></tbody>
+      </table>
+      <table style="margin-top:6px">
+        <thead><tr><th>all frames</th><th>median of medians</th><th>mean within 10%</th><th></th></tr></thead>
+        <tbody id="tball"></tbody>
+      </table>
+      <p class="note">Alignment uses only MPS points (scale + shift, then a smooth correction). GT is for the error maps only. The crop is the 910×910 centre of the 1408 frame, so its error is compared with full-frame DA3 on the same pixels in the "full, crop pixels" row.</p>
+    </div>
+  </div>
+</main>
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "./vendor/OrbitControls.js";
+const $ = (id) => document.getElementById(id);
+const seq = new URLSearchParams(location.search).get("seq") || "Apartment_release_decoration_skeleton_seq137_mps";
+const base = `data/${seq}/depthcmp`;
+const meta = await (await fetch(`${base}/meta.json`)).json();
+const F = meta.frames, ORDER = meta.order;
+const SETCOL = { full: [0.31, 0.76, 0.97], crop: [1, 0.72, 0.30], gt: [0.61, 0.8, 0.4], mps: [1, 0.32, 0.32] };
+
+const el3 = $("view3d");
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(devicePixelRatio); el3.prepend(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x111317);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.01, 100);
+// world up = mean of the cameras' up (-y of each c2w), set before OrbitControls reads camera.up
+const UP = new THREE.Vector3(); for (const f of F) UP.add(new THREE.Vector3(-f.c2w[0][1], -f.c2w[1][1], -f.c2w[2][1])); UP.normalize(); camera.up.copy(UP);
+const controls = new OrbitControls(camera, renderer.domElement);
+const camHelper = new THREE.Group(); scene.add(camHelper);
+function resize() { const w = el3.clientWidth, h = el3.clientHeight; renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+new ResizeObserver(resize).observe(el3); resize();
+
+const cache = new Map();          // frame index -> {set: {xyz Float32Array, rgb Uint8Array}}
+const half = (h) => { const s = h >> 15, e = (h >> 10) & 31, m = h & 1023;
+  const v = e === 0 ? m * 2 ** -24 : e === 31 ? (m ? NaN : Infinity) : (1 + m / 1024) * 2 ** (e - 15); return s ? -v : v; };
+async function load(i) {
+  if (cache.has(i)) return cache.get(i);
+  const p = fetch(`${base}/f${F[i].t}.bin`).then((r) => r.arrayBuffer()).then((buf) => {
+    const out = {}; let o = 0;
+    for (const k of ORDER) {
+      const n = F[i].counts[k], h = new Uint16Array(buf, o, n * 3), xyz = new Float32Array(n * 3);
+      for (let j = 0; j < n * 3; j++) xyz[j] = half(h[j]);
+      o += n * 6; out[k] = { xyz, rgb: new Uint8Array(buf, o, n * 3) }; o += n * 3; o += (4 - (n * 9) % 4) % 4;
+    }
+    return out;
+  });
+  cache.set(i, p); return p;
+}
+
+const objs = {};                  // key "i:set" -> THREE.Points
+const mats = {};
+function material(k) {
+  const size = +$("psize").value * (k === "mps" ? 0.006 : 0.004);
+  return new THREE.PointsMaterial({ vertexColors: true, size, sizeAttenuation: true });
+}
+function points(i, k, d) {
+  const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(d.xyz, 3));
+  const st = Math.max(1, Math.round(Math.min(+$("acc").value, F.length) / 25));   // thin when many frames are shown
+  // random 1/st, not every st-th: a fixed stride repeats the same image columns when it divides the row length
+  if (st > 1 && k !== "mps") { const N = d.xyz.length / 3, m = Math.floor(N / st), x = new Float32Array(m * 3), r = new Uint8Array(m * 3);
+    for (let j = 0; j < m; j++) { const q = j * st + Math.floor(Math.random() * st); for (let a = 0; a < 3; a++) { x[j * 3 + a] = d.xyz[q * 3 + a]; r[j * 3 + a] = d.rgb[q * 3 + a]; } }
+    d = { xyz: x, rgb: r }; geo.setAttribute("position", new THREE.BufferAttribute(x, 3)); }
+  const n = d.xyz.length / 3, c = new Float32Array(n * 3);
+  if ($("col").value === "set" || k === "mps") { const s = SETCOL[k]; for (let j = 0; j < n; j++) c.set(s, j * 3); }
+  else for (let j = 0; j < n * 3; j++) c[j] = d.rgb[j] / 255;
+  geo.setAttribute("color", new THREE.BufferAttribute(c, 3));
+  return new THREE.Points(geo, mats[k] || (mats[k] = material(k)));
+}
+
+let cur = 0, token = 0;
+async function show(i, refit = false) {
+  cur = i; const my = ++token; $("slider").value = i;
+  const f = F[i]; $("status").textContent = `frame ${f.t} (${i + 1}/${F.length})`;
+  for (const k of ["rgb", "full", "crop", "gt", "efull", "ecrop"]) $(`i_${k}`).src = `${base}/f${f.t}_${k}.jpg`;
+  const s = f.stats, row = (name, x, n) => `<tr><td>${name}</td><td>${x ? (x.med * 100).toFixed(1) + "%" : "–"}</td><td>${x ? (x.in10 * 100).toFixed(0) + "%" : "–"}</td><td>${n ?? ""}</td></tr>`;
+  $("tb").innerHTML = row("full, whole frame", s.full, s.mps_full) + row("full, crop pixels", s.full_in_crop) + row("crop", s.crop, s.mps_crop);
+  const want = [], acc = +$("acc").value;
+  if (acc >= F.length) for (let j = 0; j < F.length; j++) want.push(j); else for (let j = Math.max(0, i - acc + 1); j <= i; j++) want.push(j);
+  let done = 0; const data = await Promise.all(want.map((j) => load(j).then((x) => { if (want.length > 5 && my === token) $("status").textContent = `frame ${f.t} (${i + 1}/${F.length}) · loading ${++done}/${want.length}`; return x; })));
+  if (my !== token) return; $("status").textContent = `frame ${f.t} (${i + 1}/${F.length})` + (want.length > 1 ? ` · showing ${want.length} frames` : "");
+  const keep = new Set();
+  want.forEach((j, a) => { for (const k of ORDER) { if (!$(`s_${k}`).checked) continue; const key = `${j}:${k}`; keep.add(key);
+    if (!objs[key]) { objs[key] = points(j, k, data[a][k]); scene.add(objs[key]); } } });
+  for (const key of Object.keys(objs)) if (!keep.has(key)) { scene.remove(objs[key]); objs[key].geometry.dispose(); delete objs[key]; }
+  drawCam(f.c2w);
+  if (follow) placeCam(f.c2w); else if (refit) (want.length >= F.length ? overview() : placeCam(f.c2w));
+  for (let j = i + 1; j <= Math.min(F.length - 1, i + 3); j++) load(j);
+}
+function drawCam(T) {
+  camHelper.clear();
+  const o = new THREE.Vector3(T[0][3], T[1][3], T[2][3]), s = 0.15, pts = [];
+  const ray = (x, y) => new THREE.Vector3(T[0][0] * x + T[0][1] * y + T[0][2], T[1][0] * x + T[1][1] * y + T[1][2], T[2][0] * x + T[2][1] * y + T[2][2]).multiplyScalar(s).add(o);
+  const c = [ray(-1, -1), ray(1, -1), ray(1, 1), ray(-1, 1)];
+  for (let j = 0; j < 4; j++) pts.push(o, c[j], c[j], c[(j + 1) % 4]);
+  camHelper.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0xffffff })));
+}
+let follow = false;
+function placeCam(T) {
+  const o = new THREE.Vector3(T[0][3], T[1][3], T[2][3]);
+  const fwd = new THREE.Vector3(T[0][2], T[1][2], T[2][2]);
+  camera.position.copy(o).addScaledVector(fwd, -2.0).addScaledVector(UP, 0.8);
+  controls.target.copy(o).addScaledVector(fwd, 1.5); controls.update();
+}
+function overview() {          // whole trajectory in view, from above and behind the first camera
+  const C = new THREE.Vector3(); for (const f of F) C.add(new THREE.Vector3(f.c2w[0][3], f.c2w[1][3], f.c2w[2][3])); C.divideScalar(F.length);
+  let r = 0; for (const f of F) r = Math.max(r, C.distanceTo(new THREE.Vector3(f.c2w[0][3], f.c2w[1][3], f.c2w[2][3])));
+  const T = F[0].c2w, fwd = new THREE.Vector3(T[0][2], T[1][2], T[2][2]); fwd.addScaledVector(UP, -fwd.dot(UP)).normalize();
+  camera.position.copy(C).addScaledVector(UP, r + 3).addScaledVector(fwd, -(r + 3)); controls.target.copy(C); controls.update();
+}
+function rebuild() { for (const key of Object.keys(objs)) { scene.remove(objs[key]); objs[key].geometry.dispose(); delete objs[key]; } show(cur); }
+
+// all-frame summary
+const agg = (k) => { const v = F.map((f) => f.stats[k]).filter(Boolean); const m = v.map((x) => x.med).sort((a, b) => a - b);
+  return { med: m[m.length >> 1], in10: v.reduce((a, x) => a + x.in10, 0) / v.length }; };
+$("tball").innerHTML = [["full, whole frame", "full"], ["full, crop pixels", "full_in_crop"], ["crop", "crop"]].map(([n, k]) => { const a = agg(k);
+  return `<tr><td>${n}</td><td>${(a.med * 100).toFixed(1)}%</td><td>${(a.in10 * 100).toFixed(0)}%</td><td></td></tr>`; }).join("");
+
+$("slider").max = F.length - 1;
+$("slider").oninput = (e) => show(+e.target.value);
+for (const k of ORDER) $(`s_${k}`).onchange = () => show(cur);
+$("acc").onchange = rebuild;
+$("col").onchange = rebuild;
+$("psize").oninput = () => { for (const k in mats) { mats[k].size = +$("psize").value * (k === "mps" ? 0.006 : 0.004); } };
+$("follow").onclick = () => { follow = !follow; $("follow").style.borderColor = follow ? "#ffcc33" : ""; if (follow) placeCam(F[cur].c2w); };
+$("ov").onclick = () => { follow = false; $("follow").style.borderColor = ""; overview(); };
+let timer = null;
+$("play").onclick = () => { if (timer) { clearInterval(timer); timer = null; $("play").textContent = "▶"; }
+  else { $("play").textContent = "❚❚"; timer = setInterval(() => show((cur + 1) % F.length), 250); } };
+addEventListener("keydown", (e) => { if (e.key === " ") { e.preventDefault(); $("play").click(); }
+  if (e.key === "ArrowRight") show(Math.min(F.length - 1, cur + 1)); if (e.key === "ArrowLeft") show(Math.max(0, cur - 1)); });
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+const t0 = +(new URLSearchParams(location.search).get("t") || 0);
+show(Math.max(0, F.findIndex((f) => f.t >= t0)), true);
+</script>
+</body>
+</html>

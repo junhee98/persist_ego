@@ -11,7 +11,7 @@ from PIL import Image
 
 from mps_depth import add_args, frame_points
 
-S = 504
+from export_viewer import S
 
 
 def masks(run, tag, sam, out):
@@ -36,7 +36,7 @@ def main(args):
     disp = lambda X: (X - ctr) @ Rd.T
     tr = json.load(open(run / f"sam31/{args.tag}/merged/tracks.json"))
     xyz, rgb, ids, counts = [], [], [], []
-    for t, u, v, z, W in frame_points(args):
+    for t, u, v, z, W, _ in frame_points(args):
         img = np.array(Image.open(run / f"frames/{t:06d}.jpg").convert("RGB")); F = img.shape[0] / S
         iu, iv = np.minimum((u * F + F / 2).astype(int), img.shape[0] - 1), np.minimum((v * F + F / 2).astype(int), img.shape[0] - 1)
         idm = np.array(Image.open(run / f"sam31/{args.tag}/merged/ids/{t:06d}.png"))
