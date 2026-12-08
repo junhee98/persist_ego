@@ -2,7 +2,7 @@
 
 최종 갱신: 2026-12-08. 실험이 진행되면 이 문서를 같이 갱신한다(아래 "변경 기록").
 
-**코드 위치:** 브랜치 `pipeline-final`(github junhee98/persist_ego)에 정리해 커밋했다.
+**코드 위치:** github junhee98/persist_ego의 main (2026-12-08에 `pipeline-final`을 merge했다).
 - `code/`: 최종 파이프라인과 그 의존 파일만 둔다. 전체 실행은 `code/run_pipeline.sh <seq> <gpu> <processed dir> [crop|full]`.
 - `archive/`: 파이프라인 밖의 이전 버전과 실험 코드를 보관한다(`archive/README.md`).
 - 외부 코드 `third_party/egolifter`의 로컬 패치는 이 저장소에 없다(8절 참고).
