@@ -23,7 +23,7 @@ import numpy as np
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
-from export_viewer import cloud_mask, load_valid_mask, unproject, voxel_select
+from export_viewer import S, cloud_mask, load_valid_mask, unproject, voxel_select
 
 PERSIST_EGO = Path(__file__).resolve().parents[1]
 
@@ -42,7 +42,7 @@ class OnlinePrompts:
         if conf_coef is not None:                         # prompts may use another confidence filter than the viewer cloud
             self.cf["conf_coef"] = conf_coef
         self.c2w = np.loadtxt(self.run / "da3/camera_poses.txt").reshape(-1, 4, 4)
-        self.valid = load_valid_mask(self.run / "valid_mask.png", 504, 504)
+        self.valid = load_valid_mask(self.run / "valid_mask.png", S, S)
         self.pts, self.first = np.zeros((0, 3)), []
         self.death, self.thru = np.zeros(0, np.int64), np.zeros(0, np.int64)
 
@@ -66,10 +66,10 @@ class OnlinePrompts:
                 w2c = np.linalg.inv(c2w[t]); pc = self.pts @ w2c[:3, :3].T + w2c[:3, 3]; zz = pc[:, 2]
                 u = np.round(pc[:, 0] / np.maximum(zz, 1e-6) * K[0, 0] + K[0, 2]).astype(int)
                 v = np.round(pc[:, 1] / np.maximum(zz, 1e-6) * K[1, 1] + K[1, 2]).astype(int)
-                inn = self.alive() & (zz > 0.05) & (u >= 0) & (u < 504) & (v >= 0) & (v < 504)
+                inn = self.alive() & (zz > 0.05) & (u >= 0) & (u < S) & (v >= 0) & (v < S)
                 inn[inn] &= valid[v[inn], u[inn]]
                 Dn = ndimage.minimum_filter(np.where(D > 0, D, np.inf), 5)
-                d = np.where(inn, Dn[v.clip(0, 503), u.clip(0, 503)], 0)
+                d = np.where(inn, Dn[v.clip(0, S - 1), u.clip(0, S - 1)], 0)
                 see = inn & np.isfinite(d) & (d > zz + 0.03 + self.carve_rel * zz)
                 self.thru += see
                 self.death[self.alive() & (self.thru >= self.kill)] = t
@@ -123,7 +123,7 @@ class OnlinePrompts:
         vv, uu = np.nonzero(m)
         sel = voxel_select(xyz, self.cand_voxel)
         cand = xyz[sel]
-        Fc = M[:, vv[sel] * g // 504, uu[sel] * g // 504].T
+        Fc = M[:, vv[sel] * g // S, uu[sel] * g // S].T
         Fc /= np.linalg.norm(Fc, axis=1, keepdims=True) + 1e-6
         live = np.flatnonzero(self.alive()) if len(self.pts) else np.zeros(0, int)
         if len(live):

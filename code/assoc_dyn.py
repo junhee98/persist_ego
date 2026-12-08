@@ -50,7 +50,7 @@ from sam_points import load_prompts
 from sam_points_assoc import Voxels, Votes
 
 PERSIST_EGO = Path(__file__).resolve().parents[1]
-S = 504
+from export_viewer import S
 
 
 def overlap(P, Q, near, both=False):

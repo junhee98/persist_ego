@@ -3,7 +3,7 @@
 <h2>Gaussian splat scenes</h2><div id="l">loading…</div>
 <script>
 fetch("/seqs.json").then(r => r.json()).then(seqs => {
-  const gs = seqs.filter(s => s.endsWith("_gs_static") || s.endsWith("_gs_full") || s.endsWith("_gs_mps"));
+  const gs = seqs.filter(s => s.endsWith("_gs_static") || s.endsWith("_gs_full") || s.endsWith("_gs_mps") || s.includes("_gs_ego_") || s.endsWith("_gs_lift") || s.includes("_gs_joint"));
   document.getElementById("l").innerHTML = gs.map(s =>
     `<a href="view.html?seq=${s}">${s}</a> <small>(<a href="index.html?url=/data/${s}/gs/scene.splat&cams=/data/${s}/gs/cams.json">old viewer</a>)</small>`).join("") || "none";
 });

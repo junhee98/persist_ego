@@ -36,7 +36,7 @@ from PIL import Image
 from scipy import ndimage
 
 PERSIST_EGO = Path(__file__).resolve().parents[1]
-S = 504
+from export_viewer import S
 
 
 def load_prompts(V, tag):
@@ -85,6 +85,7 @@ class Sam:
         self.model = build_sam3_image_model(bpe_path=bpe, enable_inst_interactivity=True, device=device)
         self.proc = Sam3Processor(self.model)
         self.pad = 0                                      # pad point batches to this size (fixed shapes for compile)
+        self.box = None                                   # crop box in the full frame (--full_frames)
 
     def compile(self, batch):
         """torch.compile the mask decoder (~2x faster); batches are padded to `batch` so it compiles once."""
@@ -105,6 +106,11 @@ class Sam:
         pred._is_image_set, pred._orig_hw = True, [(state["original_height"], state["original_width"])]
         self.maps = {"pe": state["backbone_out"]["vision_features"][0],                 # [256, 72, 72] SAM 3 detector
                      "s2": state["backbone_out"]["sam2_backbone_out"]["vision_features"][0]}   # tracker branch
+        if self.box is not None:                         # full frame encoded: the crop's part of the maps, same grid
+            W = img.size[0]; a, b = self.box[0] / W * 2 - 1, self.box[2] / W * 2 - 1
+            g = torch.linspace(0, 1, 72, device=self.maps["s2"].device) * (b - a) + a
+            grid = torch.stack(torch.meshgrid(g, g, indexing="xy"), -1)[None]
+            self.maps = {k: torch.nn.functional.grid_sample(f[None].float(), grid, align_corners=False)[0].to(f.dtype) for k, f in self.maps.items()}
 
     def clear(self):
         pred = self.model.inst_interactive_predictor
@@ -247,11 +253,16 @@ def flow_carry(ctx, t):
     return np.where(inside, ctx["prev"][1][pq.clip(0, S - 1), pu.clip(0, S - 1)], 0)
 
 
+def frame_image(ctx, t):
+    """The frame SAM encodes: the run's frame, or with --full_frames the uncropped frame (full_frames/, crop box in it)."""
+    return Image.open(ctx["run"] / ("full_frames" if ctx.get("box") else "frames") / f"{t:06d}.jpg").convert("RGB")
+
+
 def process_frame(sam, ctx, t, args):
     z = np.load(ctx["run"] / f"da3/results_output/frame_{t}.npz")
     encoded = False
     if args.online_feat:                                 # encode, then this frame's feature-aware prompts, then decode
-        img0 = Image.open(ctx["run"] / f"frames/{t:06d}.jpg").convert("RGB")
+        img0 = frame_image(ctx, t)
         sam.set(img0); encoded = True
         M = torch.nn.functional.avg_pool2d(sam.maps["s2"].float()[None], 2)[0].cpu().numpy()
         ctx["op"].step(t, z, maps=M)
@@ -270,13 +281,14 @@ def process_frame(sam, ctx, t, args):
         dyn = dynamic_points(bare[1::2, 1::2], args)
         if len(dyn):
             idx, uv = np.concatenate([idx, np.full(len(dyn), -1, idx.dtype)]), np.concatenate([uv, dyn]) if len(uv) else dyn
-    img = Image.open(ctx["run"] / f"frames/{t:06d}.jpg").convert("RGB")
+    img = frame_image(ctx, t)
     out = {"label": np.zeros((S, S), np.uint16), "idx": idx, "uv": uv, "kept": np.zeros(len(idx), bool)}
     if not len(idx) and ("op" not in ctx or args.online_feat):
         if encoded:
             sam.clear()
         return out
-    ix = ((np.arange(S) + 0.5) * img.size[0] / S).astype(int)
+    side, off = (ctx["box"][2] - ctx["box"][0], ctx["box"][0]) if ctx.get("box") else (img.size[0], 0)
+    ix = (off + (np.arange(S) + 0.5) * side / S).astype(int)
     if args.greedy or ("op" in ctx and not args.online_feat):   # (--online without --greedy: one round of all prompts, i.e.
         K = args.greedy or 10 ** 9                       #  the plain NMS, then this frame's new prompts the same way)
         sam.set(img)
@@ -307,13 +319,13 @@ def process_frame(sam, ctx, t, args):
         out["label_prompt"] = kept[order].astype(np.int64) if len(kept) else np.zeros(0, np.int64)
         return out
     if not args.save_cands:                              # selection + NMS on the GPU; only kept masks come back
-        sc = img.size[0] / z["depth"].shape[1]
+        sc = side / z["depth"].shape[1]
         if not encoded:
             sam.set(img)
         try:
             mq = []
             for b in range(0, len(uv), args.batch):
-                mq.append(sam.predict(uv[b:b + args.batch] * sc, ix, best=args.min_stab) + (sam.last_ptr, sam.last_score))
+                mq.append(sam.predict(uv[b:b + args.batch] * sc + off, ix, best=args.min_stab) + (sam.last_ptr, sam.last_score))
         finally:
             sam.clear()
         m, q = torch.cat([x[0] for x in mq]), torch.cat([x[1] for x in mq])
@@ -434,6 +446,9 @@ def main(args):
     out = run / "sam_points" / args.tag
     out.mkdir(parents=True, exist_ok=True)
     sam = Sam("cuda")
+    if args.full_frames:                                 # SAM sees the uncropped frame; prompts, masks, maps stay in the crop
+        assert not (args.greedy or args.save_cands)
+        ctx["box"] = sam.box = json.load(open(run / "frames/frames.json"))["crop_box"]
     if args.compile:
         sam.compile(args.batch)
     for t in range(args.shard, len(ctx["c2w"]), args.nshards):
@@ -485,5 +500,6 @@ if __name__ == "__main__":
     ap.add_argument("--carve_rel", type=float, default=0.06)
     ap.add_argument("--prompt_conf", type=float, default=None, help="--online: confidence filter coefficient for new prompts (default: the viewer cloud's; 0 = every pixel with depth, e.g. moving objects DA3 is unsure of)")
     ap.add_argument("--save_emb", action="store_true", help="per kept mask: object pointer (ptr), object score, mask-pooled SAM features (pe, s2); per frame feature maps (frame_%%06d_maps.npz)")
+    ap.add_argument("--full_frames", action="store_true", help="encode <run>/full_frames (uncropped) instead of the crop frames")
     ap.add_argument("--save_cands", action="store_true", help="also save all 3 candidates of every prompt (frame_%%06d_cands.pkl.gz)")
     main(ap.parse_args())

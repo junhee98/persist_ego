@@ -14,5 +14,7 @@
  "Apartment_release_decoration_skeleton_seq137_crop_gs_pv_gt": "GS: per-view DA3 + GT 자세",
  "Apartment_release_decoration_skeleton_seq137_crop_gs_pv_pred": "GS: per-view DA3 + 추정 자세 최적화",
  "Apartment_release_decoration_skeleton_seq137_crop_gtpose_v3": "seq137 최종 (4D id 연결: 외형 상대 비교 + 움직이는 동안의 자리 표 회수)",
- "Apartment_release_meal_skeleton_seq136_crop_gtpose_v3": "seq136 최종 (4D id 연결: 외형 상대 비교 + 움직이는 동안의 자리 표 회수)"
+ "Apartment_release_meal_skeleton_seq136_crop_gtpose_v3": "seq136 최종 (4D id 연결: 외형 상대 비교 + 움직이는 동안의 자리 표 회수)",
+ "Apartment_release_decoration_skeleton_seq137_crop_mpsda3": "crop DA3 + MPS 정렬, SAM 원본 입력, lean4",
+ "Apartment_release_meal_skeleton_seq136_crop_mpsda3": "crop DA3 + MPS 정렬, SAM 원본 입력, lean4"
 }

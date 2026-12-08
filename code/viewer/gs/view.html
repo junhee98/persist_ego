@@ -31,6 +31,7 @@
   <button id="resetBtn" title="frame the whole scene (F)">Reset view</button>
   <label title="jump to the wearer's camera at this frame">Wearer camera <input type="range" id="camSlider" min="0" max="0" value="0"></label>
   <button id="camBtn" title="view from the selected wearer camera (C)">Go</button>
+  <label title="RGB, the instance feature (3-d PCA) or each Gaussian's assigned id">Colour <select id="plySel"></select></label>
   <label>Background <select id="bgSel"><option value="0.07,0.075,0.09">dark</option><option value="0.5,0.5,0.5">grey</option><option value="1,1,1">white</option></select></label>
   <label>Move speed <select id="speedSel"><option value="1">slow</option><option value="2.5" selected>normal</option><option value="6">fast</option></select></label>
   <span id="status"></span>
@@ -77,6 +78,19 @@ function goCamera(i) {   // look along the wearer's camera at frame index i
   $("status").textContent = `wearer camera at frame ${V.frames[i]}`;
 }
 
+async function loadSplat(seq, ply) {   // (re)load one colouring of the scene; the camera stays
+  $("load").style.display = "flex"; $("load").textContent = "loading…";
+  if (splat) { splat.destroy(); splat = null; }
+  const asset = new pc.Asset(`${seq}/${ply}`, "gsplat", { url: `/data/${seq}/gs/${ply}` });
+  app.assets.add(asset);
+  await new Promise((res, rej) => { asset.ready(res); asset.on("error", rej); app.assets.load(asset); });
+  splat = new pc.Entity("splat"); splat.addComponent("gsplat", { asset }); world.addChild(splat);
+  const d = asset.resource.gsplatData;   // centres and opacity for double-click picking
+  centers = [d.getProp("x"), d.getProp("y"), d.getProp("z")]; opac = d.getProp("opacity");
+  $("load").style.display = "none";
+  return d;
+}
+
 async function load(seq) {
   $("load").style.display = "flex"; $("load").textContent = "loading…";
   if (splat) { splat.destroy(); splat = null; }
@@ -88,12 +102,11 @@ async function load(seq) {
   world.setLocalRotation(q); world.setLocalPosition(0, 0, 0);
   const c = q.transformVector(new pc.Vec3(...V.centre)); world.setLocalPosition(-c.x, -c.y, -c.z);
   cam.camera.fov = 60;
-  const asset = new pc.Asset(seq, "gsplat", { url: `${base}/${new URLSearchParams(location.search).get("ply") || "scene.ply"}` });
-  app.assets.add(asset);
-  await new Promise((res, rej) => { asset.ready(res); asset.on("error", rej); app.assets.load(asset); });
-  splat = new pc.Entity("splat"); splat.addComponent("gsplat", { asset }); world.addChild(splat);
-  const d = asset.resource.gsplatData;   // centres and opacity for double-click picking
-  centers = [d.getProp("x"), d.getProp("y"), d.getProp("z")]; opac = d.getProp("opacity");
+  const plys = V.plys || ["scene.ply"], names = { "scene.ply": "RGB", "scene_feat.ply": "instance feature (PCA)", "scene_id.ply": "instance id", "scene_static.ply": "static only (moved ids, people removed)", "scene_dynamic.ply": "removed part (moved ids, people)", "static.ply": "static only (dynamic objects and people out)", "wearer_objects.ply": "objects the wearer moved (at the last frame)", "other_objects.ply": "objects others moved (at the last frame)", "ids.ply": "instance id (static + dynamic)" };
+  const want = new URLSearchParams(location.search).get("ply");
+  $("plySel").innerHTML = plys.map((p) => `<option value="${p}">${names[p] || p}</option>`).join("");
+  if (plys.includes(want)) $("plySel").value = want;
+  const d = await loadSplat(seq, $("plySel").value);
   const ext = Math.max(...V.c2w.map((m) => Math.hypot(m[3] - V.centre[0], m[7] - V.centre[1], m[11] - V.centre[2])));
   home = { focus: new pc.Vec3(0, -0.8, 0), pos: new pc.Vec3(0, 1.2 * ext, 1.2 * ext) };   // above the camera path
   $("camSlider").max = V.frames.length - 1;
@@ -135,9 +148,10 @@ addEventListener("keydown", (e) => {
   if (e.code === "KeyC") goCamera(+$("camSlider").value);
   if (e.code === "KeyH") $("help").hidden = !$("help").hidden;
 });
+$("plySel").onchange = (e) => loadSplat($("seqSel").value, e.target.value);
 $("seqSel").onchange = (e) => { history.replaceState(null, "", `?seq=${e.target.value}`); load(e.target.value); };
 
-const seqs = (await (await fetch("/seqs.json")).json()).filter((s) => /_gs_(mps|full|static)$/.test(s));
+const seqs = (await (await fetch("/seqs.json")).json()).filter((s) => /_gs_(mps|full|static|lift|joint|ego_\w+)$/.test(s));
 const ok = await Promise.all(seqs.map((s) => fetch(`/data/${s}/gs/view.json`, { method: "HEAD" }).then((r) => r.ok).catch(() => false)));
 const list = seqs.filter((_, i) => ok[i]);
 $("seqSel").innerHTML = list.map((s) => `<option>${s}</option>`).join("");

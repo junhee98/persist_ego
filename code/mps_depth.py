@@ -19,7 +19,7 @@ from scipy import ndimage
 from export_viewer import load_valid_mask
 
 PERSIST_EGO = Path(__file__).resolve().parents[1]
-S = 504
+from export_viewer import S
 
 
 def front(z, gap0, gap_rel, min_pts):
@@ -41,12 +41,12 @@ def intrinsics(fj):
 
 
 def frame_points(args):
-    """Per frame t: (t, u, v, z, xyz) of the points the RGB camera sees (504 px, camera depth z, run-world xyz), the
+    """Per frame t: (t, u, v, z, xyz, uid) of the points the RGB camera sees (504 px, camera depth z, run-world xyz), the
     front-most cluster kept inside each SAM mask."""
     src = Path(args.output) / args.src
     fj = json.load(open(src / "frames/frames.json")); fr = fj["frames"]
-    seq = PERSIST_EGO / "dataset/adt/processed" / fj["seq"]
-    mps = next((PERSIST_EGO / "dataset/adt/raw").glob(fj["seq"] + "_M*")) / "mps/slam"
+    seq = next((PERSIST_EGO / "dataset").glob(f"*/processed/{fj['seq']}"))            # ADT, AEA, ...
+    mps = next(seq.parents[1].glob(f"raw/{fj['seq']}_M*")) / "mps/slam"
     c2w = np.loadtxt(src / "da3/camera_poses.txt").reshape(-1, 4, 4)
     # ADT world -> run world: the run's poses are the RGB poses of transforms.json up to a rigid change (camera centres)
     tf = {f["image_path"]: f for f in json.load(open(seq / "transforms.json"))["frames"]}
@@ -67,13 +67,13 @@ def frame_points(args):
     for t in range(len(fr)):
         ts = fr[t]["timestamp"] / 1e3
         a, b = np.searchsorted(ot, [ts - args.window * 1e6, ts + args.window * 1e6])
-        W = xyz[uid2i[np.unique(ou[a:b])].to_numpy()]
+        Ui = uid2i[np.unique(ou[a:b])].to_numpy(); W = xyz[Ui]; Ui = pts.uid.to_numpy()[Ui]
         X = (W - c2w[t][:3, 3]) @ c2w[t][:3, :3]          # world -> camera (OpenCV)
-        ok = X[:, 2] > 0.05; X, W = X[ok], W[ok]; z = X[:, 2]
+        ok = X[:, 2] > 0.05; X, W, Ui = X[ok], W[ok], Ui[ok]; z = X[:, 2]
         u = np.round(K[0, 0] * X[:, 0] / z + K[0, 2]).astype(int); v = np.round(K[1, 1] * X[:, 1] / z + K[1, 2]).astype(int)
         ok = (u >= 0) & (u < S) & (v >= 0) & (v < S)
         ok[ok] &= valid[v[ok], u[ok]]                      # no image there: no point
-        u, v, z, W = u[ok], v[ok], z[ok], W[ok]
+        u, v, z, W, Ui = u[ok], v[ok], z[ok], W[ok], Ui[ok]
         if args.occl:                                      # mask-free: a point with a much nearer point within
             Z = np.full((S, S), np.inf)                    #   --occl degrees is hidden
             np.minimum.at(Z, (v, u), z)
@@ -85,11 +85,12 @@ def frame_points(args):
             for m in np.unique(k[k > 0]):
                 s = np.flatnonzero(k == m)
                 keep[s] = z[s] <= front(z[s], args.gap0, args.gap_rel, max(3, int(0.05 * len(s))))
-        yield t, u[keep], v[keep], z[keep], W[keep]
+        yield t, u[keep], v[keep], z[keep], W[keep], Ui[keep]
 
 
 def main(args):
-    """Writes da3/results_output/frame_t.npz (depth: the points splatted --splat px, nearest on top; conf 1; intrinsics;
+    """Writes da3/mps_points/frame_t.npz (the points: MPS uid, pixel, depth, xyz) and da3/results_output/frame_t.npz
+    (depth: the points splatted --splat px, nearest on top; conf 1; intrinsics;
     image) into --dst; inputs (frames, poses, valid mask, chunks) linked from --src. --dst = --src rewrites in place
     (e.g. a second pass with the run's own SAM masks, --occl 0)."""
     import cv2
@@ -101,7 +102,10 @@ def main(args):
     K = intrinsics(json.load(open(src / "frames/frames.json")))
     r = args.splat; dy, dx = np.mgrid[-r:r + 1, -r:r + 1]; dy, dx = dy.ravel(), dx.ravel()
     npts = []
-    for t, u, v, z, _ in frame_points(args):
+    (dst / "da3/mps_points").mkdir(exist_ok=True)
+    for t, u, v, z, W, Ui in frame_points(args):
+        np.savez_compressed(dst / f"da3/mps_points/frame_{t}.npz", uid=Ui, u=u.astype(np.int16), v=v.astype(np.int16),
+                            z=z.astype(np.float32), xyz=W.astype(np.float32))   # the points this frame sees (uid: MPS point)
         D = np.full((S, S), np.inf, np.float32)
         uu, vv = (u[:, None] + dx).ravel(), (v[:, None] + dy).ravel(); zz = np.repeat(z, len(dx))
         ok = (uu >= 0) & (uu < S) & (vv >= 0) & (vv < S)

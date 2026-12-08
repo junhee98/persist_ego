@@ -22,6 +22,9 @@ from PIL import Image
 PERSIST_EGO = Path(__file__).resolve().parents[1]
 
 
+# working resolution (px) of depth, masks and linking: DA3 runs 504; set PERSIST_S for others (e.g. MPS runs at 704)
+S = int(__import__("os").environ.get("PERSIST_S", 504))
+
 def load_valid_mask(path: Path, w: int, h: int):
     # mask edge is soft, keep only fully-valid pixels
     return np.array(Image.open(path).resize((w, h), Image.NEAREST)) >= 254

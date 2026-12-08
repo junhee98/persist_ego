@@ -31,7 +31,7 @@ from scipy.spatial import cKDTree
 from pycocotools import mask as mask_utils
 
 from export_inst3d import export_inst3d
-from export_viewer import load_valid_mask, unproject
+from export_viewer import S, load_valid_mask, unproject
 
 PERSIST_EGO = Path(__file__).resolve().parents[1]
 
@@ -60,7 +60,7 @@ class Voxels:
     def __init__(self, run, size):
         self.run, self.size, self.n_rows = run, size, 0
         self.c2w = np.loadtxt(run / "da3/camera_poses.txt").reshape(-1, 4, 4)
-        self.valid = load_valid_mask(run / "valid_mask.png", 504, 504)
+        self.valid = load_valid_mask(run / "valid_mask.png", S, S)
 
     @property
     def rows(self):                                      # len(vox.rows) = number of voxels seen so far

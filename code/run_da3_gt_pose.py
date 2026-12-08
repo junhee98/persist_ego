@@ -1,4 +1,5 @@
-"""Run DA3 conditioned on ADT GT camera poses + intrinsics (cropped frames), so depth comes out in GT metric scale.
+"""Run DA3 conditioned on ADT GT camera poses + intrinsics (cropped frames, or --full frames), so depth comes out in GT
+metric scale.
 
 All chunks share the GT world frame, so no chunk stitching is needed (chunks don't overlap). The world is
 re-expressed relative to the first frame's camera, matching the DA3-Streaming runs in the viewer.
@@ -33,8 +34,8 @@ def load_gt(seq_dir: Path, frames_json: dict):
 
 def main(args):
     seq_dir = Path(args.dataset) / args.seq
-    out = Path(args.output) / f"{args.seq}_crop_gtpose"
-    prepare_frames(seq_dir, out, args.stride, crop=True)
+    out = Path(args.output) / f"{args.seq}_{'full' if args.full else 'crop'}_gtpose"
+    prepare_frames(seq_dir, out, args.stride, crop=not args.full)
     frames_json = json.load(open(out / "frames/frames.json"))
     c2w, K = load_gt(seq_dir, frames_json)
     n = len(c2w)
@@ -66,4 +67,5 @@ if __name__ == "__main__":
     ap.add_argument("--output", default=str(PERSIST_EGO / "output"))
     ap.add_argument("--stride", type=int, default=3)
     ap.add_argument("--chunk_size", type=int, default=64)
+    ap.add_argument("--full", action="store_true", help="the full processed frames (out <seq>_full_gtpose), not the centre crop")
     main(ap.parse_args())
